@@ -1,0 +1,116 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "page": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Page",
+      "type": "integer"
+    },
+    "resolution": {
+      "default": 1800,
+      "maximum": 4800,
+      "minimum": 800,
+      "title": "Resolution",
+      "type": "integer"
+    },
+    "threshold": {
+      "default": 125,
+      "maximum": 254,
+      "minimum": 1,
+      "title": "Threshold",
+      "type": "integer"
+    },
+    "width": {
+      "default": 3,
+      "maximum": 30,
+      "minimum": 1,
+      "title": "Width",
+      "type": "integer"
+    },
+    "minimum": {
+      "default": 55,
+      "maximum": 2000,
+      "minimum": 5,
+      "title": "Minimum",
+      "type": "integer"
+    },
+    "gap": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Gap",
+      "type": "integer"
+    },
+    "tolerance": {
+      "default": 2.5,
+      "maximum": 20,
+      "minimum": 0.5,
+      "title": "Tolerance",
+      "type": "number"
+    },
+    "color": {
+      "anyOf": [
+        {
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Color"
+    },
+    "color_range": {
+      "default": 60,
+      "maximum": 255,
+      "minimum": 1,
+      "title": "Color Range",
+      "type": "integer"
+    },
+    "roi": {
+      "anyOf": [
+        {
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Roi"
+    },
+    "invert": {
+      "default": false,
+      "title": "Invert",
+      "type": "boolean"
+    },
+    "pdf_styles": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 150,
+      "title": "Pdf Styles",
+      "type": "array"
+    }
+  },
+  "title": "Settings",
+  "type": "object"
+}

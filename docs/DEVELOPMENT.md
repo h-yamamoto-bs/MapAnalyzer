@@ -1,0 +1,52 @@
+# 開発と配布
+
+## 構成
+
+- `src/mapanalyzer/vision.py` がPDFからの線抽出、描画、画像処理、細線化、グラフ化、初期手法選択を担当します。PDFiumへのアクセスは直列化しています。
+- `network.py` が表示グループ、データ検査、編集、断線候補を扱います。連続ピクセルの追跡では上下左右と斜めの近傍を調べ、直交経路がある場合の余分な斜辺を除きます。分岐画素の塊をまとめ、単純な閉路も辿ります。
+- `hydraulic.py` は計算用モデルとINPを作ります。`worker.py` で計算ごとにSWMMを別プロセスで起動します。通常終了時に作業用の一時ディレクトリは削除します。
+- `api.py` と `schemas.py` がREST APIです。`web/` は同梱のビルド済みフロントエンドです。`desktop.py` のみがネイティブウィンドウと保存ダイアログを提供します。
+- `src/ui/src` にReactの画面があります。2DはSVG、3DはThree.js、状態管理はZustandです。ブラウザ版はFile APIとダウンロードを使用します。
+
+## Python
+
+macOSでPython 3.11.2とNode.js 25.9を使って確認しました。初回起動用の環境と開発用の環境は別です。以下はリポジトリ直下からの例です。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip 'setuptools>=84.1.0'
+.venv/bin/python -m pip install -r src/requirements-dev.txt
+.venv/bin/python -m pytest -q
+python3 src/start.py web --check
+```
+
+デスクトップ用に `src/requirements-desktop.txt` を追加でインストールできます。Web専用版には含まれません。`src/start.py` は `.venv/map-web-<Python識別子>` と `.venv/map-app-<Python識別子>` を作り、依存ファイルが変わった場合に環境を更新します。手動でインストール済みの環境からは、src内で `python -m mapanalyzer web` を実行できます。
+
+## UI
+
+```sh
+cd src/ui
+npm ci
+npm run build
+npx playwright install chromium
+npm test
+node licenses.mjs
+```
+
+ビルドにはVite 7対応のNode.jsが必要です。Playwrightは専用のサーバーを127.0.0.1の18768番で起動し、既定でリポジトリ直下の開発用仮想環境を参照します。`MAP_PYTHON` にPython実行ファイルの絶対パスも指定できます。
+
+開発サーバーはPython側を `python3 src/start.py web --port 8765 --no-open` で起動し、別ターミナルで `src/ui` から `npm run dev` します。ViteのローカルURLの末尾にPythonの起動URLと同じ `#token=...` を付けます。画像や動画は外部URLから読み込みません。
+
+## 確認内容
+
+- Pythonテストは解析、閉路、平行線、1 pxの断線、ページ・色・範囲選択、グラフ編集、SWMM計算、APIの一連の処理と入力エラーを確認します。
+- Chromiumの操作テストは手法比較、同期拡大、作図、交差分離、断線修正、保存・再読込、PNG・INP出力、3D表示・数値照会などを確認します。
+- macOSのネイティブウィンドウで平面図、3Dキャンバス、SWMMの再生、保存処理を確認しました。保存先を選ぶOSダイアログは自動試験時に一時パスに置き換えています。
+- Windows向けはPython 3.11 x64用のWeb依存パッケージ取得を確認しました。Windows実機でのWebView2、ダイアログ、GPU、企業のネットワーク設定下での導入は未検証です。
+- `npm audit` と開発・実行環境の `pip-audit` を用いました。監査時点のパッケージに対する照合であり、将来の依存解決や同梱されたネイティブコードの安全性を保証しません。
+
+## 配布
+
+UIを変更したら再ビルドして `src/mapanalyzer/web/` も更新します。Gitで追跡するファイルを確認してから `python3 src/package.py` を実行します。ZIPは `dist/` に生成し、各ファイルのSHA-256を表示します。Web専用版にはネイティブ用の2ファイルを含めず、既定でWebモードを起動します。
+
+図面やプロジェクトには機密情報が含まれ得ます。実図面はリポジトリの外に置いてください。Web版のサーバーはローカル単一利用者向けです。共有サーバーへの展開には、利用者ごとの認証、通信の保護、実行資源とファイルの分離などを別途設計してください。

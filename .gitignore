@@ -1,0 +1,17 @@
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+test-results/
+playwright-report/
+dist/
+*.log
+
+.ruff_cache/
+map-example-output/
+*.map.json
+.env
+.env.*
+*.pem
