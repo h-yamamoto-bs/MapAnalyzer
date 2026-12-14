@@ -117,7 +117,9 @@ async def test_follow(client):
 
 
 async def test_ocr_search_without_mutating_the_graph(client, monkeypatch):
-    monkeypatch.setattr("mapanalyzer.ocr.recognize", lambda img: ("local", ["eng"], [("Outfall", 0.95, 0.9)]))
+    monkeypatch.setattr(
+        "mapanalyzer.ocr.recognize", lambda img, single_line: ("local", ["eng"], [("Outfall", 0.95, 0.9)])
+    )
     file = (await client.get("/api/v1/examples/west.png", headers=auth)).content
     result = await client.post("/api/v1/labels", headers=auth, files={"file": ("page.png", file)})
     assert result.status_code == 200

@@ -44,14 +44,14 @@ node licenses.mjs
 - Pythonテストは解析、閉路、平行線、1 pxの断線、ページ・色・範囲選択、グラフ編集、SWMM計算、APIの一連の処理と入力エラーを確認します。
 - Chromiumの操作テストは手法比較、同期拡大、作図、交差分離、断線修正、保存・再読込、PNG・INP出力、3D表示・数値照会などを確認します。
 - macOSのネイティブウィンドウで平面図、3Dキャンバス、SWMMの再生、保存処理を確認しました。保存先を選ぶOSダイアログは自動試験時に一時パスに置き換えています。
-- Windows向けはPython 3.11 x64用のWeb依存パッケージ取得を確認しました。Windows実機でのWebView2、ダイアログ、GPU、企業のネットワーク設定下での導入は未検証です。
+- WindowsではGitHub ActionsのPython 3.11 x64環境でバックエンドのテストとデスクトップ版・Web版の起動前チェックを確認しました。Windows実機でのWebView2、ダイアログ、GPU、企業のネットワーク設定下での導入は未検証です。
 - `npm audit` と開発・実行環境の `pip-audit` を用いました。監査時点のパッケージに対する照合であり、将来の依存解決や同梱されたネイティブコードの安全性を保証しません。
 
 ### 検証の再実行
 
 APIを変更したら `PYTHONPATH=src .venv/bin/python src/evalkit/specs.py` でOpenAPIと設定スキーマを出力します。テストで配布仕様と実行中の応答を比較します。
 
-[GitHub Actions](../.github/workflows/verify.yml)でPythonテストをLinux・Windows・macOSで、Chromium操作テストをLinuxで実行します。Web専用版のZIPではワークフローとデスクトップ用ファイルを外します。Macの画像OCRのブラウザ試験はMac上で実行します。画像処理の比較は[精度検証](EVALUATION.md)の手順で再実行できます。
+[GitHub Actions](https://github.com/h-yamamoto-bs/MapAnalyzer/actions/workflows/verify.yml)でPythonテストをLinux・Windows・macOSで、Chromium操作テストをLinuxで実行します。Web専用版のZIPではワークフローとデスクトップ用ファイルを外します。Macの画像OCRのブラウザ試験はMac上で実行します。画像処理の比較は[精度検証](EVALUATION.md)の手順で再実行できます。
 
 ## 配布
 

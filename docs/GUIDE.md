@@ -74,7 +74,7 @@
 - 放流口の候補にはPDF中の放流口関連の文字座標と近くの端点を使います。スキャン画像では「画像の文字から放流口を探す」で端末内の文字認識が使えます。「文字の位置へ」で位置を確認し、正しい場合のみ「放流口に指定」を押します。外周に近い候補も照合してください。サンプルをメニューから開いた時だけ、初期手法にデモ用の流入点と放流口を設定します。
 - 放流口へつながらない雑線の除去には、残したい点を選んで「この網だけ残す」を使えます。離れた別の排水系統も取り除かれるため注意してください。閉塞設定は構造上の接続を維持します。
 
-文字認識にはmacOSで[Apple Vision](https://developer.apple.com/documentation/vision/vnrecognizetextrequest)を使用します。ほかのOSでは[公式の案内](https://tesseract-ocr.github.io/tessdoc/Installation.html)に従い、必要に応じてTesseractと`jpn`、`eng`言語データを用意してください。アプリが実行できる環境のPATHに`tesseract`が必要です。文字認識が使えない場合も図面の解析と手動指定はできます。縦書き、文字つぶれ、離れた引出線、表中の注記は誤読や見落としがあり得ます。
+文字認識にはmacOSで[Apple Vision](https://developer.apple.com/documentation/vision/vnrecognizetextrequest)を使用します。ほかのOSでは[公式の案内](https://tesseract-ocr.github.io/tessdoc/Installation.html)に従い、必要に応じてTesseractと`jpn`、`eng`言語データを用意してください。アプリが実行できる環境のPATHに`tesseract`が必要です。候補がないときは画像を補正して再試行します。Tesseractでは、範囲内の黒い部分が横長で小さい場合に余白を切り詰めて1行として読み取ります。文字認識が使えない場合も図面の解析と手動指定はできます。縦書き、文字つぶれ、離れた引出線、表中の注記は誤読や見落としがあり得ます。
 
 ## 3Dで流れを確認する
 

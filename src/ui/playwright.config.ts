@@ -5,7 +5,8 @@ const python =
 export default defineConfig({
   testDir: 'tests',
   workers: 1,
-  timeout: 35000,
+  timeout: process.env.CI ? 60000 : 35000,
+  expect: { timeout: process.env.CI ? 15000 : 5000 },
   use: {
     baseURL: 'http://127.0.0.1:18768',
     viewport: { width: 1440, height: 930 },

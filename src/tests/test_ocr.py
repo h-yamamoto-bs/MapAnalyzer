@@ -31,7 +31,8 @@ def test_tsv_and_japanese_spacing():
 def test_enhance_roi_and_position(monkeypatch):
     shapes = []
 
-    def read(patch):
+    def read(patch, single_line):
+        assert not single_line
         shapes.append(patch.shape)
         return "local", ["eng"], [("OUTLET", 0.5, 0.5)] if len(shapes) > 1 else []
 
@@ -41,12 +42,35 @@ def test_enhance_roi_and_position(monkeypatch):
     assert result.labels[0].x == 1600 and result.labels[0].y == 1050
 
 
+def test_tsv_word_location_ignores_nearby_annotation():
+    words = [(0, "P-01"), (80, "最終"), (120, "放流"), (160, "口"), (380, "OUTFALL")]
+    tsv = "\n".join(f"5\t1\t1\t1\t1\t{i}\t{x}\t5\t40\t20\t85\t{s}" for i, (x, s) in enumerate(words))
+    labels = matches(rows(tsv, 500, 50), (0, 0), (500, 50))
+    assert [(m.label, m.x) for m in labels] == [("最終放流口", 140), ("OUTFALL", 400)]
+    assert not list(rows(tsv.replace("160\t5", "300\t5").replace("OUTFALL", "note"), 500, 50))
+
+
+def test_tesseract_single_line_keeps_roi_position(monkeypatch):
+    image = np.full((400, 1000), 255, np.uint8)
+    cv.putText(image, "OUTFALL", (360, 240), cv.FONT_HERSHEY_SIMPLEX, 2.3, 0, 4, cv.LINE_AA)
+    calls = []
+
+    def read(patch, single_line):
+        calls.append(single_line)
+        return "Tesseract", ["eng"], [("OUTFALL", 0.5, 0.5)] if single_line else []
+
+    monkeypatch.setattr("mapanalyzer.ocr.recognize", read)
+    result = search(cv.imencode(".png", image)[1].tobytes(), Settings(roi=(222, 120, 530, 160)))
+    assert calls == [False, True] and result.enhanced
+    assert abs(result.labels[0].x - 512) < 3 and abs(result.labels[0].y - 216) < 3
+
+
 @pytest.mark.skipif(sys.platform != "darwin" and not shutil.which("tesseract"), reason="No local OCR engine")
 def test_ocr_installed():
     image = np.full((400, 1000), 255, np.uint8)
     cv.putText(image, "OUTFALL", (360, 240), cv.FONT_HERSHEY_SIMPLEX, 2.3, 0, 4, cv.LINE_AA)
     result = search(cv.imencode(".png", image)[1].tobytes(), Settings())
-    assert any(n.label == "OUTFALL" and 400 < n.x < 650 and 150 < n.y < 260 for n in result.labels)
+    assert any(n.label == "OUTFALL" and 400 < n.x < 650 and 150 < n.y < 260 for n in result.labels), result
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Vision smoke test")

@@ -1,6 +1,7 @@
 """Optional, local outlet-label search. Never supply arbitrary OCR parameters."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,12 @@ from .network import Record
 from .schemas import Label
 from .vision import read_file
 from .words import OUTLET_WORDS
+
+terms = re.compile("|".join(map(re.escape, OUTLET_WORDS)))
+
+
+def normalized(text):
+    return "".join(unicodedata.normalize("NFKC", text).upper().split())
 
 
 class TextSearch(Record):
@@ -45,34 +52,57 @@ def rows(tsv, w, h):
             x, y, a, b = map(int, items[6:10])
         except ValueError:
             continue
-        grouped[tuple(items[1:5])].append((items[11], x, y, x + a, y + b))
+        grouped[tuple(items[1:5])].append((normalized(items[11]), x, y, x + a, y + b))
     for tokens in grouped.values():
-        # Besides tight word boxes consider a line for labels split by the engine.
-        for group in [[t] for t in tokens] + ([tokens] if len(tokens) > 1 else []):
-            text = "".join(t[0] for t in group)
+        # Use the boxes covered by the matched term, not the centre of a whole
+        # line that may include other labels, coordinates and equipment IDs.
+        chars, owners = [], []
+        for i, (token, left, top, _, bottom) in enumerate(tokens):
+            if i and left - tokens[i - 1][3] > 2 * (bottom - top):
+                chars.append("|")
+                owners.append(i)
+            chars.append(token)
+            owners.extend([i] * len(token))
+        for match in terms.finditer("".join(chars)):
+            group = tokens[owners[match.start()] : owners[match.end() - 1] + 1]
             x = (min(t[1] for t in group) + max(t[3] for t in group)) / (2 * w)
             y = (min(t[2] for t in group) + max(t[4] for t in group)) / (2 * h)
-            yield text, x, y
+            yield match.group(), x, y
 
 
-def tesseract(png, w, h):
+def tesseract(png, w, h, single_line=False):
     exe = shutil.which("tesseract")
     if not exe:
         raise ValueError(
             "この環境では画像の文字認識を利用できません。Tesseract と日本語または英語の言語データが必要です。"
         )
     available = run([exe, "--list-langs"], b"").splitlines()
-    languages = [lang for lang in ("jpn", "eng") if lang in available]
+    # A second pass uses Japanese first for isolated annotations in a tight ROI.
+    order = ("jpn", "eng") if single_line else ("eng", "jpn")
+    languages = [lang for lang in order if lang in available]
     if not languages:
         raise ValueError("Tesseract の jpn または eng 言語データを確認してください")
-    report = run([exe, "stdin", "stdout", "-l", "+".join(languages), "--psm", "11", "tsv"], png)
+    report = run(
+        [
+            exe,
+            "stdin",
+            "stdout",
+            "-l",
+            "+".join(languages),
+            "--psm",
+            "13" if single_line else "11",
+            "-c",
+            "tessedit_create_tsv=1",
+        ],
+        png,
+    )
     return "Tesseract", languages, rows(report, w, h)
 
 
 def matches(lines, origin, size):
     found = []
     for text, x, y in lines:
-        name = "".join(unicodedata.normalize("NFKC", text).upper().split())
+        name = normalized(text)
         tag = next((word for word in OUTLET_WORDS if word in name), None)
         if not tag or not (0 <= x <= 1 and 0 <= y <= 1):
             continue
@@ -94,7 +124,10 @@ def search(data, s):
     if s.invert:
         patch = 255 - patch
     raw = patch
+    engine = None
     for enhance in (False, True):
+        origin, size = (x, y), (w, h)
+        single_line = False
         factor = min(2, (3600 if enhance else 2800) / max(w, h))
         patch = cv.resize(
             raw, None, fx=factor, fy=factor, interpolation=cv.INTER_CUBIC if factor > 1 else cv.INTER_AREA
@@ -104,15 +137,26 @@ def search(data, s):
             smooth = cv.GaussianBlur(gray, (0, 0), 2.5)
             sharp = cv.addWeighted(gray, 2.9, smooth, -1.9, 0)
             _, patch = cv.threshold(sharp, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU)
-        engine, languages, lines = recognize(patch)
-        labels = matches(lines, (x, y), (w, h))
+            if engine == "Tesseract":
+                # Page segmentation can skip a single isolated word on blank
+                # paper. Retain exact page coordinates when cropping the margins.
+                left, top, a, b = cv.boundingRect(255 - patch)
+                if 10 <= b <= 200 and 2 * b <= a <= 14 * b:
+                    ph, pw = patch.shape
+                    i, j = max(0, left - 12), max(0, top - 12)
+                    patch = patch[j : top + b + 12, i : left + a + 12]
+                    origin = x + i * w / pw, y + j * h / ph
+                    size = patch.shape[1] * w / pw, patch.shape[0] * h / ph
+                    single_line = True
+        engine, languages, lines = recognize(patch, single_line)
+        labels = matches(lines, origin, size)
         if labels or enhance:
             return TextSearch(engine=engine, languages=languages, labels=labels, enhanced=enhance)
 
 
-def recognize(patch):
+def recognize(patch, single_line=False):
     png = cv.imencode(".png", patch)[1].tobytes()
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" and not single_line:
         worker = Path(__file__).with_name("apple_text.py")
         try:
             languages, lines = json.loads(run([sys.executable, "-I", str(worker), *OUTLET_WORDS], png))
@@ -122,5 +166,5 @@ def recognize(patch):
                 raise
             engine, languages, lines = tesseract(png, patch.shape[1], patch.shape[0])
     else:
-        engine, languages, lines = tesseract(png, patch.shape[1], patch.shape[0])
+        engine, languages, lines = tesseract(png, patch.shape[1], patch.shape[0], single_line)
     return engine, languages, lines
