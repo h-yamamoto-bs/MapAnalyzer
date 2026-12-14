@@ -49,9 +49,9 @@ def complete(rows):
     return sum(r["cycles"] == r["reference_cycles"] and r["parts"] == r["reference_parts"] for r in rows)
 
 
-def table(groups):
+def table(groups, heading="条件"):
     print(
-        "| 条件 | 中心線の適合率 | 再現率 | 中心線F1 | 分岐・交点F1 | 端点間の到達率 | 網数・閉路数とも一致 |"
+        f"| {heading} | 中心線の適合率 | 再現率 | 中心線F1 | 分岐・交点F1 | 端点間の到達率 | 網数・閉路数とも一致 |"
     )
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
     for label, rows in groups:
@@ -67,6 +67,41 @@ def table(groups):
 def inputs(name):
     with (ROOT / name).open(encoding="utf-8") as f:
         return [r for r in csv.DictReader(f) if r["case"].startswith("audit-")]
+
+
+def guided_tables():
+    styles = {
+        "pale": "薄い配管と濃い壁",
+        "wide": "太い配管と細い設備線",
+        "narrow": "細い配管と太い設備線",
+        "colors": "複数色の設備と配管",
+        "shadow": "影・ぼけ・ノイズ",
+        "occluded": "一部の管が別の線で隠れる",
+        "identical": "同じ色・太さ",
+    }
+    modes = {"auto": "自動選択", "guided": "見本4点", "patterns": "見本4点と設備除去"}
+    groups = defaultdict(list)
+    with (ROOT / "accuracy-guided.csv").open(encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            groups[row["style"], row["mode"]].append(row)
+    assert set(groups) == {(style, mode) for style in styles for mode in modes}
+    seeds = set(range(619481287, 619481307))
+    for rows in groups.values():
+        assert len(rows) == len(seeds) and {int(r["seed"]) for r in rows} == seeds
+    print("\n### 見本を使った追加試験\n")
+    print(
+        "| 条件（各20枚） | 自動選択の中心線F1 | 見本4点の中心線F1 | 設備除去ありの中心線F1 | 設備除去ありの分岐F1 | 設備除去ありの端点間到達率 |"
+    )
+    print("| --- | ---: | ---: | ---: | ---: | ---: |")
+    for style, title in styles.items():
+        values = [percentage(groups[style, mode], "f1") for mode in modes]
+        values.extend(percentage(groups[style, "patterns"], k) for k in ("junction_f1", "reachable_pairs"))
+        print("| " + title + " | " + " | ".join(values) + " |")
+    print()
+    table(
+        [(title, [r for style in styles for r in groups[style, mode]]) for mode, title in modes.items()],
+        "140枚の平均",
+    )
 
 
 def main():
@@ -87,7 +122,7 @@ def main():
     for k in METHODS:
         assert len(by_method[k]) == len(initial)
     print(
-        "各行は該当する線種がない図面や抽出ゼロの図面を含みます。専門の手法を対象外の図面にも適用した成績です。格子蓋の中心線とPDFベクターは条件付きで出る手法のため、固定手法の表に含めません。"
+        "各行は該当する線種がない図面や抽出ゼロの図面を含みます。専門の手法を対象外の図面にも適用した成績です。格子蓋の中心線、中間濃度とPDFベクターは条件付きで出る手法のため、固定手法の表に含めません。"
     )
     repairs = inputs("accuracy-repairs.csv")
     assert {r["case"] for r in repairs} == {r["case"] for r in initial}
@@ -114,6 +149,7 @@ def main():
         print(
             f"- {title}の最小値は `{worst['case']}` の{percentage([worst], k)}です。初期手法は{METHODS.get(worst['method'], worst['method'])}でした。"
         )
+    guided_tables()
 
 
 if __name__ == "__main__":
