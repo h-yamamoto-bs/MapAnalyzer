@@ -17,6 +17,7 @@ from pydantic import Field
 from pypdfium2 import raw
 
 from .network import Record, gaps, make_graph, taps
+from .tones import midtones
 from .words import OUTLET_WORDS
 
 pdf_lock = Lock()
@@ -144,7 +145,7 @@ def outlet_labels(page, bitmap):
     return labels
 
 
-def rectangle_candidates(base, s):
+def rectangle_candidates(base, s, *, include_border=False):
     """Walk horizontal and vertical scan lines separately.
 
     A drain running nearly parallel to a wall can fuse two runs into one
@@ -188,7 +189,9 @@ def rectangle_candidates(base, s):
                 checked += 1
                 if checked > 1000000:
                     raise ValueError("矩形候補が多いため範囲を指定してください")
-                if abs(b - u) > tol or not s.minimum < abs(y - v) < m.shape[0] * 0.75:
+                if abs(b - u) > tol or not s.minimum < abs(y - v) < m.shape[0] * (
+                    1 if include_border else 0.75
+                ):
                     continue
                 top, bottom = sorted((y, v))
                 thickness = max(h, w)
@@ -638,6 +641,7 @@ def masks(img, vec, s):
         "pixel": lambda: dark,
         "hough": hough,
         "adaptive": local,
+        "midtones": lambda: midtones(img, gray, s),
         "color": chroma,
     }
 
@@ -845,6 +849,18 @@ def recommend(results, settings):
     ):
         return "color", "彩色された線を検出しました。注記や凡例の混入を確認してください。"
 
+    if size("midtones"):
+        graph = results["midtones"]["graph"]
+        degree = {n["id"]: 0 for n in graph["nodes"]}
+        for edge in graph["edges"]:
+            degree[edge["a"]] += 1
+            degree[edge["b"]] += 1
+        if sum(d >= 3 for d in degree.values()) >= 3 and sum(d == 1 for d in degree.values()) >= 3:
+            return (
+                "midtones",
+                "黒い設備線より薄い濃度で広域の分岐を検出しました。壁や装置との取り違えを確認してください。",
+            )
+
     @lru_cache(None)
     def network_extent(key):
         if not size(key):
@@ -1014,7 +1030,8 @@ def analyze(data, settings):
                 mask,
                 settings,
                 denoise=settings.denoise
-                and key in {"hybrid", "repeats", "color", "contrast", "adaptive", "dashes", "grating"},
+                and key
+                in {"hybrid", "repeats", "color", "contrast", "adaptive", "midtones", "dashes", "grating"},
             )
             if key == "grating" and mask.shape != img.shape[:2]:
                 # Pixel-center mapping, including rounding of the shorter side.

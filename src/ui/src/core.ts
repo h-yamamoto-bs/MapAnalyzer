@@ -19,10 +19,25 @@ export type Edge = {
 }
 export type Group = { id: number; color: string; name: string }
 export type Graph = { nodes: Vertex[]; edges: Edge[]; groups: Group[]; scale: number }
-type Gap = { createsCycle: boolean; bend: boolean; a: number; b: number; pixels: number; corner?: Point }
+export type Gap = {
+  createsCycle: boolean
+  bend: boolean
+  a: number
+  b: number
+  pixels: number
+  corner?: Point
+}
 export type Tap = Point & { createsCycle: boolean; node: number; edge: number; pixels: number }
-export type Snapshot = { graph: Graph; gaps: Gap[]; taps: Tap[] }
-export type Result = Snapshot & { ms: number; edited?: boolean }
+export type Snapshot = { graph: Graph; gaps: Gap[]; taps: Tap[]; gapLimit?: number }
+export type Mark = Point & { pipe: boolean }
+export type Result = Snapshot & {
+  ms: number
+  edited?: boolean
+  notes?: string[]
+  seeds?: Mark[]
+  guideRange?: number
+  patterns?: boolean
+}
 export type Settings = {
   pdf_styles: string[]
   threshold: number
@@ -39,6 +54,7 @@ export type Settings = {
   roi: number[] | null
 }
 export type Drawing = {
+  guidance?: { marks: Mark[]; tolerance: number; patterns?: boolean; guideRange?: number }
   recommended: string
   reason: string
   pdfStyles: Record<string, number>
@@ -121,6 +137,10 @@ export type Hydro = {
   }[]
 }
 export const methods: Record<string, [string, string]> = {
+  guided: [
+    '見本抽出',
+    '排水管と除外線の見本から、色や線幅の近い線を抽出します。見本の位置は「見本で比較」で確認できます。',
+  ],
   previous: [
     '前回の図面',
     '再解析前に選んだ結果を保持。編集した区間、流入点、放流口、管径と縮尺を引き継ぎます。',
@@ -130,6 +150,10 @@ export const methods: Record<string, [string, string]> = {
   width: ['線幅フィルタ', '細い壁線や文字を取り除き、太い線の中心を追跡します。'],
   contrast: ['高濃度の連結線', '暗部の濃度分布から主要な連結線を選別。短い独立線は省かれます。'],
   pixel: ['連続ピクセル', '暗い画素のつながりを細線化。細い配管も残します。'],
+  midtones: [
+    '中間濃度の線',
+    '濃い設備線と紙の中間の明るさにある線を選別します。白黒図で広くつながる線がある場合に表示します。',
+  ],
   adaptive: ['局所二値化', '周囲との明るさの差を使い、スキャンの濃淡に対応します。'],
   repeats: ['反復矩形の除去', '整列した矩形や複数の設備枠を除去します。実際の網目も消える場合があります。'],
   grating: [
@@ -152,6 +176,8 @@ export const examples: Record<string, string> = {
   'grated.pdf': '格子蓋の側溝（PDF）',
   'grated.png': '格子蓋の側溝（画像）',
   'scan.jpg': '傾いたスキャン',
+  'grayworks.jpg': '濃い設備と薄い配管',
+  'repeated.jpg': '配管と同じ線で描かれた設備',
   'west.png': '白黒の画像',
   'book.pdf': '複数ページの図面',
 }
@@ -290,12 +316,14 @@ export function metrics(g: Graph) {
     }
   }
   const reached = new Set<number>()
-  function walk(start: number) {
+  const component = new Map<number, number>()
+  function walk(start: number, part?: number) {
     const todo = [start]
     while (todo.length) {
       const i = todo.pop()!
       if (reached.has(i)) continue
       reached.add(i)
+      if (part !== undefined) component.set(i, part)
       for (const v of adj.get(i) || []) todo.push(v)
     }
   }
@@ -306,13 +334,14 @@ export function metrics(g: Graph) {
   let parts = 0
   for (const n of g.nodes)
     if (!reached.has(n.id)) {
-      walk(n.id)
+      walk(n.id, parts)
       parts++
     }
   return {
     nodes,
     groups,
     lengths,
+    component,
     degree,
     total,
     outlets,
@@ -327,6 +356,7 @@ export function metrics(g: Graph) {
 type State = {
   doc?: Drawing
   file?: File
+  sample?: string
   title: string
   method: string
   mode: Mode
@@ -499,11 +529,54 @@ export async function load(source: string | File, opts: Settings = settings, rer
         !(doc.width > 0 && doc.height > 0 && doc.width <= 5000 && doc.height <= 5000)
       )
         throw Error('図面の情報が正しくありません')
+      const validRange = (n: number | undefined) =>
+        n === undefined || (Number.isInteger(n) && n >= 1 && n <= 255)
+      const validMarks = (marks: Mark[]) =>
+        Array.isArray(marks) &&
+        marks.length <= 32 &&
+        marks.every(
+          (p) =>
+            p &&
+            Number.isFinite(p.x) &&
+            p.x >= 0 &&
+            p.x < doc.width &&
+            Number.isFinite(p.y) &&
+            p.y >= 0 &&
+            p.y < doc.height &&
+            typeof p.pipe === 'boolean',
+        )
+      if (
+        doc.guidance !== undefined &&
+        (!doc.guidance ||
+          !validMarks(doc.guidance.marks) ||
+          !validRange(doc.guidance.guideRange) ||
+          (doc.guidance.patterns !== undefined && typeof doc.guidance.patterns !== 'boolean') ||
+          !Number.isInteger(doc.guidance.tolerance) ||
+          doc.guidance.tolerance < 1 ||
+          doc.guidance.tolerance > 20)
+      )
+        throw bad()
       for (const key of Object.keys(doc.results)) {
         if (!Object.hasOwn(methods, key)) throw Error('手法が正しくありません')
         const r = doc.results[key]
-        const valid = await (await api('edit', { graph: r.graph, operations: [] })).json()
-        doc.results[key] = { ...valid, ms: Number(r.ms), edited: !!r.edited }
+        const gapLimit = r.gapLimit ?? 45
+        if (!Number.isInteger(gapLimit) || gapLimit < 1 || gapLimit > 500) throw bad()
+        const valid = await (await api('edit', { graph: r.graph, operations: [], gapLimit })).json()
+        if (r.patterns !== undefined && typeof r.patterns !== 'boolean') throw bad()
+        if (!validRange(r.guideRange)) throw bad()
+        if (r.seeds !== undefined && !validMarks(r.seeds)) throw bad()
+        if (r.notes !== undefined && (!Array.isArray(r.notes) || r.notes.some((n) => typeof n !== 'string')))
+          throw bad()
+        doc.results[key] = {
+          ...valid,
+          gapLimit,
+          ms: Number(r.ms),
+          edited: !!r.edited,
+          notes: r.notes,
+          seeds: r.seeds,
+          patterns: r.patterns,
+          guideRange: r.guideRange,
+        }
       }
       const img = new Image()
       img.src = doc.image
@@ -517,7 +590,7 @@ export async function load(source: string | File, opts: Settings = settings, rer
       fd.set('settings', JSON.stringify(opts))
       doc = await (await api('analyze', fd)).json()
       method = doc.recommended
-      if (demo && doc.results[method].graph.nodes.length) {
+      if (demo && source !== 'repeated.jpg' && doc.results[method].graph.nodes.length) {
         const r = doc.results[method],
           ends = metrics(r.graph).ends
         if (ends.length > 1) {
@@ -531,6 +604,16 @@ export async function load(source: string | File, opts: Settings = settings, rer
         }
       }
       if (rerun) title = get().title
+      if (rerun && old?.guidance && old.settings.page === opts.page) {
+        const sx = doc.width / old.width,
+          sy = doc.height / old.height
+        doc.guidance = {
+          patterns: old.guidance.patterns,
+          guideRange: old.guidance.guideRange,
+          marks: old.guidance.marks.map((p) => ({ pipe: p.pipe, x: p.x * sx, y: p.y * sy })),
+          tolerance: Math.min(20, Math.max(1, Math.round(old.guidance.tolerance * sx))),
+        }
+      }
       if (before && old) {
         params = get().scenario
         const sx = doc.width / old.width,
@@ -540,8 +623,9 @@ export async function load(source: string | File, opts: Settings = settings, rer
           nodes: before.graph.nodes.map((n) => ({ ...n, x: n.x * sx, y: n.y * sy })),
           scale: before.graph.scale * (Math.max(old.width, old.height) / Math.max(doc.width, doc.height)),
         }
-        const saved = await (await api('edit', { graph, operations: [] })).json()
-        doc.results.previous = { ...saved, ms: 0, edited: !!before.edited }
+        const gapLimit = Math.min(500, Math.max(1, Math.round((before.gapLimit ?? 45) * sx)))
+        const saved = await (await api('edit', { graph, operations: [], gapLimit })).json()
+        doc.results.previous = { ...saved, gapLimit, ms: 0, edited: !!before.edited }
       }
     }
     changeMethod(method)
@@ -549,6 +633,7 @@ export async function load(source: string | File, opts: Settings = settings, rer
       doc,
       title,
       file,
+      sample: demo ? source : rerun ? get().sample : undefined,
       scenario: params,
       baseline: undefined,
       draft: doc.settings,
@@ -564,16 +649,39 @@ export async function load(source: string | File, opts: Settings = settings, rer
 function replace(r: Snapshot, extras: Partial<State> = {}) {
   const { doc, method } = get()
   set({
-    doc: { ...doc!, results: { ...doc!.results, [method]: { ...current(), ...r, edited: true } } },
+    doc: {
+      ...doc!,
+      results: {
+        ...doc!.results,
+        [method]: { ...current(), ...r, gapLimit: r.gapLimit ?? 45, edited: true },
+      },
+    },
     dirty: true,
     hydro: undefined,
     ...extras,
   })
 }
+export function recomputeGaps(gapLimit: number) {
+  return task('接続候補を検索中', async () => {
+    const { doc, method } = get()
+    const r = current()
+    const { gaps, taps }: Snapshot = await (
+      await api('edit', { graph: r.graph, operations: [], gapLimit })
+    ).json()
+    set({
+      doc: { ...doc!, results: { ...doc!.results, [method]: { ...r, gaps, taps, gapLimit } } },
+      dirty: true,
+    })
+  })
+}
+async function applyOperations(r: Result, operations: Op[]): Promise<Snapshot> {
+  const gapLimit = r.gapLimit ?? 45
+  return { ...(await (await api('edit', { graph: r.graph, operations, gapLimit })).json()), gapLimit }
+}
 export async function edit(ops: Op[], after?: (graph: Graph) => Partial<State>) {
   await task('編集', async () => {
     const r = current()
-    const next: Snapshot = await (await api('edit', { graph: r.graph, operations: ops })).json()
+    const next = await applyOperations(r, ops)
     replace(next, { past: [...get().past.slice(-59), r], future: [], ...after?.(next.graph) })
   })
 }
@@ -641,7 +749,7 @@ export function importSpan(source: string, target: string, span: Run, snap: numb
     const { x, y, to_x, to_y } = span
     const r = doc!.results[target]
     const op = { action: 'insert', x, y, to_x, to_y, snap, diameter: edge.diameter, closed: edge.closed }
-    const next: Snapshot = await (await api('edit', { graph: r.graph, operations: [op] })).json()
+    const next = await applyOperations(r, [op])
     const id = next.graph.edges.at(-1)!.id
     changeMethod(target)
     replace(next, {

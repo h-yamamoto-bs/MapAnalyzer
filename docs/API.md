@@ -29,9 +29,10 @@ curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
 | メソッド | パス | 内容 |
 | --- | --- | --- |
 | GET | `/health` | 起動確認 |
-| GET | `/examples/{name}` | 同梱のサンプル10種のみ |
+| GET | `/examples/{name}` | 同梱図面12種と見本用JSON 2種 |
 | GET | `/settings` | 解析設定のJSON Schema |
 | POST | `/analyze` | multipartのfileと任意のsettings（JSON文字列） |
+| POST | `/guide` | file、settings、排水管と除外線のmarks、任意のpatternsで見本抽出 |
 | POST | `/labels` | multipartのfileとsettingsで放流口の文字を端末内で検索 |
 | POST | `/follow` | file、settings、指定点anchorsで原図に沿った経路を提案 |
 | POST | `/compare` | 2つの配管網の中心線の重複長と差分区間を計算 |
@@ -47,7 +48,26 @@ curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
 
 結果の `image` はPNGデータURLです。`results[recommended].graph` が初期表示の配管網です。各方式はgraph、gaps、taps、処理時間msを返します。`vector` は対象パスがあるPDFでのみ返します。極端に密な線などで特定手法を省いた場合はwarningsを参照します。`outletLabels` は座標のあるPDF文字の候補です。APIが放流口・流入点を勝手に確定することはありません。
 
-`denoise` は既定でtrueです。一部の画像系手法で微小な穴と短い突起を除去します。`pixel` と `vector` には適用しません。`grating` は側溝の帯状の網目を検出した場合に追加されます。`pdf_styles` を指定すると、その線種のPDFベクター抽出を優先します。
+`denoise` は既定でtrueです。一部の画像系手法で微小な穴と短い突起を除去します。`pixel` と `vector` には適用しません。`midtones` は白黒の図面に広域の中間濃度の線がある場合、`grating` は側溝の帯状の網目を検出した場合に追加されます。`pdf_styles` を指定すると、その線種のPDFベクター抽出を優先します。
+
+## 見本から抽出
+
+`POST /guide` に元ファイル、解析時の `settings`、`marks` をmultipartで送ります。`marks` は描画後のページ座標で `[{"x":480,"y":366,"pipe":true},{"x":465,"y":42,"pipe":false}]` のようなJSON文字列です。`true` は排水管、`false` は除外したい線です。合計1〜32点で、少なくとも1点は排水管に指定します。すべての点を `roi` の内側に収めてください。
+
+```sh
+curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
+  -F 'file=@examples/repeated.jpg' \
+  -F 'marks=<examples/repeated-marks.json' \
+  -F 'patterns=true' \
+  -F 'settings={"resolution":1800,"color_range":60}' \
+  http://127.0.0.1:8765/api/v1/guide > guided-result.json
+```
+
+- `patterns` は任意で既定値は `false` です。`true` にする場合は除外線を1点以上指定します。色と線幅が近い場合に、指定した枠や複数区画で共通する設備の輪郭を探します。繰り返しのある配管や近接する設備線を誤認する場合があります。
+- `color_range` は見本の色に対する許容幅です。1〜255、既定60。見本抽出では色の種類に応じて内部のLab色空間の距離に換算します。`color`、`threshold` とPDF線種の指定は見本抽出には使いません。`page`、`resolution`、`roi`、`invert`、最小連結範囲や細線化後の形状設定は解析本体と共通です。
+- `{graph,gaps,taps,notes,ms}` を返します。`notes` は適用した補正や注意点です。返されたgraphを `/edit`、`/compare`、`/simulate` に渡せます。ほかの候補との順位付けや一致点の表示はブラウザ側で行います。
+- `GET /examples/repeated-marks.json` と `GET /examples/grayworks-marks.json` は練習用の4点を取得します。各図面の原寸1,320 × 840 px用です。
+
 
 ## 画像の文字と経路
 
@@ -86,7 +106,7 @@ IDは表示上の番号から1を引いた整数です。削除後は連番と�
 }
 ```
 
-1回最大100操作です。処理結果は `{graph,gaps,taps}` で返ります。空のoperationsで妥当性確認と断線候補の再計算ができます。gapLimitは候補の直線距離の上限で1〜500 pxです。gapsは向き合う端点、tapsは管の途中へ延長できる端点です。各最大200件です。createsCycleがtrueなら開通中の別経路があります。表示するだけで自動接続はしません。
+1回最大100操作です。処理結果は `{graph,gaps,taps}` で返ります。空のoperationsで妥当性確認と断線候補の再計算ができます。gapLimitは候補の直線距離の上限で1〜500 pxです。gapsは向き合う端点、tapsは管の途中へ延長できる端点です。各最大200件です。createsCycleがtrueなら開通中の別経路があります。表示するだけで自動接続はしません。密集した図面では探索を途中で打ち切る場合があります。複数のbridgeを一度に送るときは端点が重複しないようにします。単独では閉路を作らない組も同時に適用すると閉路になる場合があります。
 
 | action | 主な追加項目と動作 |
 | --- | --- |

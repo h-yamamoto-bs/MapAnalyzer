@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "MapAnalyzer REST API",
-    "version": "1.1.0"
+    "version": "1.2.0"
   },
   "paths": {
     "/api/v1/health": {
@@ -42,6 +42,10 @@
                 "parallel.pdf",
                 "color.pdf",
                 "scan.jpg",
+                "grayworks.jpg",
+                "repeated.jpg",
+                "grayworks-marks.json",
+                "repeated-marks.json",
                 "dashed.pdf",
                 "grated.pdf",
                 "grated.png",
@@ -118,6 +122,50 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Analysis"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/guide": {
+      "post": {
+        "summary": "Guided",
+        "description": "Extract using 1–32 stroke examples. marks is JSON [{x,y,pipe}] in analysis pixels.",
+        "operationId": "guided_api_v1_guide_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_guided_api_v1_guide_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Guided"
                 }
               }
             }
@@ -597,6 +645,36 @@
         ],
         "title": "Body_follow_plan_api_v1_follow_post"
       },
+      "Body_guided_api_v1_guide_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "marks": {
+            "type": "string",
+            "title": "Marks"
+          },
+          "patterns": {
+            "type": "boolean",
+            "title": "Patterns",
+            "default": false
+          },
+          "settings": {
+            "type": "string",
+            "title": "Settings",
+            "default": "{}"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "marks"
+        ],
+        "title": "Body_guided_api_v1_guide_post"
+      },
       "Body_labels_api_v1_labels_post": {
         "properties": {
           "file": {
@@ -1014,6 +1092,47 @@
           "groups"
         ],
         "title": "Graph"
+      },
+      "Guided": {
+        "properties": {
+          "graph": {
+            "$ref": "#/components/schemas/Graph"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/Gap"
+            },
+            "type": "array",
+            "title": "Gaps"
+          },
+          "taps": {
+            "items": {
+              "$ref": "#/components/schemas/Tap"
+            },
+            "type": "array",
+            "title": "Taps"
+          },
+          "ms": {
+            "type": "integer",
+            "title": "Ms"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "graph",
+          "gaps",
+          "taps",
+          "ms",
+          "notes"
+        ],
+        "title": "Guided"
       },
       "HTTPValidationError": {
         "properties": {

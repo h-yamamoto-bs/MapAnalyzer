@@ -15,6 +15,7 @@ from pypdfium2 import PdfiumError
 
 from .compare import Comparison, Differences, compare
 from .follow import Followed, anchors_type, follow
+from .guide import Guided, extract, marks_type
 from .hydraulic import Scenario, prepare, simulate
 from .network import Graph, Operation, Record, edit, gaps, taps
 from .ocr import TextSearch, search
@@ -41,7 +42,7 @@ def create_app(token: str, save=None):
         if not creds or not secrets.compare_digest(creds.credentials.encode(), token.encode()):
             raise HTTPException(401, "起動時のトークンを確認してください")
 
-    app = FastAPI(title="MapAnalyzer REST API", version="1.1.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title="MapAnalyzer REST API", version="1.2.0", docs_url=None, redoc_url=None)
 
     @app.middleware("http")
     async def protect(request, call_next):
@@ -95,6 +96,10 @@ def create_app(token: str, save=None):
             "parallel.pdf",
             "color.pdf",
             "scan.jpg",
+            "grayworks.jpg",
+            "repeated.jpg",
+            "grayworks-marks.json",
+            "repeated-marks.json",
             "dashed.pdf",
             "grated.pdf",
             "grated.png",
@@ -104,9 +109,12 @@ def create_app(token: str, save=None):
     ):
         return Response(
             (SAMPLES / name).read_bytes(),
-            media_type={"jpg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}[
-                name.split(".")[-1]
-            ],
+            media_type={
+                "jpg": "image/jpeg",
+                "png": "image/png",
+                "pdf": "application/pdf",
+                "json": "application/json",
+            }[name.split(".")[-1]],
         )
 
     @app.get("/api/v1/settings", dependencies=deps)
@@ -117,6 +125,17 @@ def create_app(token: str, save=None):
     def parse(file: Annotated[UploadFile, File()], settings: Annotated[str, Form()] = "{}"):
         """Multipart file plus a JSON string matching GET /api/v1/settings."""
         return with_drawing(file, settings, analyze)
+
+    @app.post("/api/v1/guide", dependencies=deps, response_model=Guided)
+    def guided(
+        file: Annotated[UploadFile, File()],
+        marks: Annotated[str, Form()],
+        patterns: Annotated[bool, Form()] = False,
+        settings: Annotated[str, Form()] = "{}",
+    ):
+        """Extract using 1–32 stroke examples. marks is JSON [{x,y,pipe}] in analysis pixels."""
+        points = marks_type.validate_json(marks)
+        return with_drawing(file, settings, lambda data, s: extract(data, s, points, patterns=patterns))
 
     @app.post("/api/v1/labels", dependencies=deps, response_model=TextSearch)
     def labels(file: Annotated[UploadFile, File()], settings: Annotated[str, Form()] = "{}"):

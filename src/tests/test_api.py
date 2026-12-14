@@ -135,3 +135,24 @@ async def test_docs_match_the_live_web_endpoints(client):
     for path, name in [("/api/v1/settings", "settings.schema"), ("/openapi.json", "openapi")]:
         live = (await client.get(path, headers=auth)).json()
         assert live == json.loads((DOCS / (name + ".json")).read_text(encoding="utf-8"))
+
+
+async def test_stroke_examples(client):
+    import json
+
+    data = (await client.get("/api/v1/examples/west.pdf", headers=auth)).content
+
+    async def guide(marks):
+        return await client.post(
+            "/api/v1/guide",
+            headers=auth,
+            files={"file": ("plan.pdf", data)},
+            data={"marks": json.dumps(marks)},
+        )
+
+    pipe = {"x": 450, "y": 898, "pipe": True}
+    wall = {"x": 300, "y": 55, "pipe": False}
+    response = await guide([pipe, wall])
+    assert response.status_code == 200 and len(response.json()["graph"]["edges"]) >= 40
+    for bad in ([], [wall], [pipe] * 33, [{**pipe, "x": 1900}], [{**pipe, "pipe": "false"}]):
+        assert (await guide(bad)).status_code == 422

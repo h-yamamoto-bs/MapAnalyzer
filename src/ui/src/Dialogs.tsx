@@ -31,6 +31,7 @@ import {
   Settings,
 } from './core'
 import { Icon } from './Plan'
+import { Repairs } from './Repairs'
 export function Open() {
   const file = useRef<HTMLInputElement>(null)
   return (
@@ -62,7 +63,9 @@ export function Open() {
           </button>
         ))}
       </div>
-      <p>すべて架空の図面です。初期表示の流入点と放流口はデモ用に設定しています。</p>
+      <p>
+        すべて架空の図面です。初期表示の流入点と放流口はデモ用です。「配管と同じ線で描かれた設備」は手法比較から見本抽出を試せます。
+      </p>
     </>
   )
 }
@@ -241,7 +244,7 @@ function SettingsForm() {
 }
 function Issues() {
   const { doc } = useApp(),
-    { graph: g, gaps, taps } = current(),
+    { graph: g, gapLimit = 45, taps } = current(),
     m = metrics(g)
   const focus = (id: number) =>
     set({
@@ -371,34 +374,13 @@ function Issues() {
           </button>
         ))}
       </div>
-      <h3>断線候補 ・ {gaps.length} 件</h3>
-      <p>
-        45 px
-        以内の端点を提案します。接続すると両側を同じラインにまとめます。「閉路追加」は既に別の経路がある候補です。別系統の誤接続に注意してください。
-      </p>
-      {gaps.map((p) => (
-        <div key={p.a + '-' + p.b} className="issue row">
-          <b>
-            点 {p.a + 1} ↔ {p.b + 1}
-          </b>
-          <span>
-            {p.corner ? '曲がり角' : p.bend ? '屈曲付近' : '直線'} {p.pixels} px
-          </span>
-          <span className="grow" />
-          <small>{p.createsCycle ? '閉路追加' : '網を連結'}</small>
-          <button onClick={() => focus(p.a)}>
-            <TargetRegular />
-            確認
-          </button>
-          <button className="primary" onClick={() => edit([{ action: 'bridge', id: p.a, other: p.b }])}>
-            <LinkRegular />
-            接続
-          </button>
-        </div>
-      ))}
+      <Repairs m={m} focus={focus} />
       <h3>Ｔ字に延長できる端点 ・ {taps.length} 件</h3>
       {taps.length > 0 && (
-        <p>端点から 45 px 以内で、延長線が管の途中に交わる候補です。太さとラインの区別を保って接続します。</p>
+        <p>
+          端点から {gapLimit} px
+          以内で、延長線が管の途中に交わる候補です。太さとラインの区別を保って接続します。
+        </p>
       )}
       {taps.map((p) => (
         <div className="issue row" key={p.node}>
@@ -588,7 +570,7 @@ function Help() {
       <h3>1　図面を解析する</h3>
       <p>
         「図面を開く」から PDF
-        や画像を選択します。複数ページの切り替え、解析範囲や色の指定は「解析設定」から行います。手法比較で誤検出と見落としを確認してください。
+        や画像を選択します。複数ページの切り替え、解析範囲や色の指定は「解析設定」から行います。手法比較で誤検出と見落としを確認してください。「見本で比較」では排水管と設備の線を指し示して絞り込めます。
       </p>
       <h3>2　配管網を修正する</h3>
       <p>
@@ -606,7 +588,7 @@ function Help() {
         0.1 m/px、内径 300 mm です。仮定を含む試算です。実施設の設計判断には実測と校正が必要です。
       </p>
       <p>
-        「接続チェック」で断線候補やＴ字延長を確認し、必要に応じて画像の文字から放流口の候補を探します。別系統の端点は選択後に「補修候補から除外」で外せます。3D画面の「計算診断」で体積収支や節点ごとの結果を確認できます。
+        「接続チェック」で断線候補やＴ字延長を確認します。検索距離を調整し、複数の断線をチェックしてまとめて接続できます。必要に応じて画像の文字から放流口の候補を探します。別系統の端点は選択後に「補修候補から除外」で外せます。3D画面の「計算診断」で体積収支や節点ごとの結果を確認できます。
       </p>
       <h3>4　保存する</h3>
       <p>
@@ -633,7 +615,12 @@ export function Dialog() {
         if (e.target === e.currentTarget) set({ dialog: '' })
       }}
     >
-      <section className="modal scroll" role="dialog" aria-modal aria-label={titles[dialog]}>
+      <section
+        className={'modal scroll' + (dialog === 'issues' ? ' issue-modal' : '')}
+        role="dialog"
+        aria-modal
+        aria-label={titles[dialog]}
+      >
         <div className="row">
           <h2>{titles[dialog]}</h2>
           <span className="grow" />

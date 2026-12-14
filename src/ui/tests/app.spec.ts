@@ -366,3 +366,160 @@ test('mark a legitimate endpoint and restore suggestions without adding a pipe',
   await page.getByRole('button', { name: '補修候補に戻す' }).click()
   await expect(page.locator('.check')).toContainText('断線候補 1')
 })
+
+test('compare at pipe and wall examples, extract a new method and reopen project', async ({ page }) => {
+  const compare = async () => {
+    await page.getByText('手法比較', { exact: true }).click()
+    await page.getByRole('button', { name: /見本で比較/ }).click()
+  }
+  await compare()
+  const canvas = page.getByLabel('見本を置く原図')
+  const place = async (x: number, y: number) => {
+    const screen = await canvas.evaluate(
+      (el, pt) => {
+        const m = (el as SVGSVGElement).getScreenCTM()!
+        const p = new DOMPoint(pt.x, pt.y).matrixTransform(m)
+        return { x: p.x, y: p.y }
+      },
+      { x, y },
+    )
+    await page.mouse.click(screen.x, screen.y)
+  }
+  await expect(page.getByText('見本から抽出', { exact: false })).toBeDisabled()
+  await place(400, 898)
+  await place(815, 415)
+  await page.getByRole('button', { name: /− 除外線/ }).click()
+  await place(400, 55)
+  const vector = page.locator('[data-score=vector]')
+  await expect(vector).toContainText('2 / 2')
+  await expect(vector).toContainText('1 / 1')
+  await page.getByLabel('見本を拡大').click()
+  await place(815, 415)
+  await expect(page.locator('[data-mark]')).toHaveCount(2)
+  await page.getByLabel('見本の操作を戻す').click()
+  await page.getByLabel('見本の全体表示').click()
+  await page.getByRole('button', { name: /見本から抽出/ }).click()
+  const score = page.locator('[data-score=guided]')
+  await expect(score).toHaveAttribute('aria-pressed', 'true')
+  await expect(score).toContainText('2 / 2')
+  await expect(score).toContainText('1 / 1')
+  await expect(page.locator('.match-net')).toContainText('2 点 ・ 1 網')
+  await page.getByLabel('見本の色の許容幅').fill('120')
+  await page.getByText('前の見本に戻す').click()
+  await expect(page.getByLabel('見本の色の許容幅')).toHaveValue('60')
+  await page.getByRole('button', { name: '全消去' }).click()
+  await page.getByText('前の見本に戻す').click()
+  await expect(page.locator('[data-mark]')).toHaveCount(3)
+  await page.getByText('見本抽出を編集').click()
+  await expect(page.getByLabel('解析手法', { exact: true })).toHaveValue('guided')
+  await page.getByText('保存・書き出し', { exact: true }).click()
+  const path = await saved(page, 'プロジェクトを保存（.map.json）')
+  const file = await readFile(path)
+  const json = JSON.parse(file.toString())
+  expect(json.doc.guidance.marks).toHaveLength(3)
+  expect(json.doc.results.vector.graph.nodes.some((n: { inlet: boolean }) => n.inlet)).toBeTruthy()
+  await page.getByText('図面を開く', { exact: true }).click()
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'marks.map.json', buffer: file, mimeType: 'application/json' })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await compare()
+  await expect(score).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('[data-mark]')).toHaveCount(3)
+  await expect(page.getByText('前の見本に戻す')).toHaveCount(0)
+  await page.setViewportSize({ width: 960, height: 660 })
+  await expect(page.getByText('見本抽出を編集')).toBeInViewport()
+  await expect(page.locator('.guide-layout')).toBeInViewport()
+  expect(await page.locator('body').evaluate((el) => el.scrollWidth <= innerWidth)).toBeTruthy()
+})
+
+test('recover repeated equipment example and keep training points away from uploads', async ({ page }) => {
+  await example(page, '配管と同じ線で描かれた設備')
+  await page.getByText('手法比較', { exact: true }).click()
+  await page.getByRole('button', { name: '見本で比較' }).click()
+  await page.getByRole('button', { name: '練習用の見本を4点配置' }).click()
+  await expect(page.locator('[data-mark]')).toHaveCount(4)
+  await page.getByLabel('同色・同じ太さの反復設備を除去').check()
+  await page.getByRole('button', { name: /見本から抽出/ }).click()
+  await expect(page.locator('.guide-scores')).toContainText('6区画')
+  await expect(page.locator('[data-score=guided]')).toContainText('2 / 2')
+  await page.getByLabel('同色・同じ太さの反復設備を除去').uncheck()
+  await page.getByText('前の見本に戻す').click()
+  await expect(page.getByLabel('同色・同じ太さの反復設備を除去')).toBeChecked()
+  await page.getByText('見本抽出を編集').click()
+  await page.getByText('図面を開く', { exact: true }).click()
+  page.once('dialog', (d) => d.accept())
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'repeated.jpg',
+    buffer: await readFile('../../examples/grayworks.jpg'),
+    mimeType: 'image/jpeg',
+  })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByLabel('解析手法', { exact: true })).toHaveValue('midtones')
+  await page.getByText('手法比較', { exact: true }).click()
+  await page.getByRole('button', { name: '見本で比較' }).click()
+  await expect(page.getByText('練習用の見本を4点配置')).toHaveCount(0)
+  await expect(page.locator('[data-mark]')).toHaveCount(0)
+})
+
+test('review two long gaps, predict their combined cycle and undo together', async ({ page }) => {
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 800
+    canvas.height = 420
+    const c = canvas.getContext('2d')!
+    c.fillStyle = 'white'
+    c.fillRect(0, 0, 800, 420)
+    c.lineWidth = 8
+    c.strokeStyle = 'black'
+    for (const [a, b] of [
+      [350, 40],
+      [450, 760],
+    ]) {
+      c.beginPath()
+      c.moveTo(a, 70)
+      c.lineTo(b, 70)
+      c.lineTo(b, 350)
+      c.lineTo(a, 350)
+      c.stroke()
+    }
+    return canvas.toDataURL().split(',')[1]
+  })
+  await page.getByRole('button', { name: '図面を開く', exact: true }).click()
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'two-halves.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByLabel('解析手法', { exact: true }).selectOption('pixel')
+  await page.locator('.check').click()
+  const modal = page.getByRole('dialog')
+  await expect(modal).toContainText('断線候補 ・ 0 件')
+  await page.getByLabel('候補の検索距離').fill('140')
+  await page.getByText('候補を更新').click()
+  await expect(modal).toContainText('断線候補 ・ 2 件')
+  const items = page.locator('.gap-list input')
+  await items.first().check()
+  await expect(page.getByLabel('接続する位置の拡大図')).toBeVisible()
+  await expect(page.locator('.repairs-bar')).not.toContainText('閉路 +')
+  await items.last().check()
+  await expect(page.locator('.repairs-bar')).toContainText('閉路 +1')
+  await page.getByText('選択した候補を接続').click()
+  await expect(modal).toContainText('独立閉路 1 個')
+  await expect(modal).toContainText('断線候補 ・ 0 件')
+  await page.keyboard.press('Escape')
+  await page.getByLabel('元に戻す').click()
+  await expect(page.locator('.check')).toContainText('断線候補 2')
+  await page.getByText('保存・書き出し', { exact: true }).click()
+  const file = await readFile(await saved(page, 'プロジェクトを保存（.map.json）'))
+  expect(JSON.parse(file.toString()).doc.results.pixel.gapLimit).toBe(140)
+  await page.getByText('図面を開く', { exact: true }).click()
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'radius.map.json', mimeType: 'application/json', buffer: file })
+  await expect(modal).toHaveCount(0)
+  await page.locator('.check').click()
+  await expect(page.getByLabel('候補の検索距離')).toHaveValue('140')
+  await expect(modal).toContainText('断線候補 ・ 2 件')
+  await page.getByText('初期値', { exact: true }).click()
+  await expect(modal).toContainText('断線候補 ・ 0 件')
+})

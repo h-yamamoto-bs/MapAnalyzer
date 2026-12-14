@@ -275,7 +275,7 @@ function Sidebar({ collapse }: { collapse: () => void }) {
   )
 }
 function Footer() {
-  const { doc, method } = useApp(),
+  const { doc, method, mode } = useApp(),
     g = doc!.results[method].graph
   const m = useMemo(() => metrics(g), [g])
   return (
@@ -292,15 +292,20 @@ function Footer() {
       <span className="grow" />
       <span>
         <BranchRegular />
+        {mode === 'compare' && <>平面図 ・ {methods[method][0]}　</>}
         {g.edges.length} 区間
       </span>
-      <span>総延長 {m.total.toLocaleString('ja-JP', { maximumFractionDigits: 1 })} m</span>
-      <i />
-      <span>分岐・交点 {m.forks.length}</span>
-      <span>
-        <ArrowExitRegular />
-        放流口 {m.outlets.length}
-      </span>
+      {mode !== 'compare' && (
+        <>
+          <span>総延長 {m.total.toLocaleString('ja-JP', { maximumFractionDigits: 1 })} m</span>
+          <i />
+          <span>分岐・交点 {m.forks.length}</span>
+          <span>
+            <ArrowExitRegular />
+            放流口 {m.outlets.length}
+          </span>
+        </>
+      )}
     </footer>
   )
 }

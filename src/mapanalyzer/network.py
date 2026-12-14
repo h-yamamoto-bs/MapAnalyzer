@@ -223,6 +223,7 @@ def gaps(graph, limit=45):
     components = open_components(adj)
     buckets = defaultdict(list)
     matches = []
+    visits = 0
     for k, arms in adj.items():
         if len(arms) != 1 or arms[0][1].closed or nodes[k].inlet or nodes[k].outlet or nodes[k].ignoreRepair:
             continue
@@ -231,6 +232,9 @@ def gaps(graph, limit=45):
         for i in range(x - 1, x + 2):
             for j in range(y - 1, y + 2):
                 for b in buckets[i, j]:
+                    visits += 1
+                    if visits > 1000000:
+                        return rank_suggestions(matches)
                     d = dist(a.xy, b.xy)
                     if not 0.01 < d <= limit or arms[0][0] == b.id:
                         continue
@@ -246,7 +250,9 @@ def gaps(graph, limit=45):
                     if left < -0.90 and right < -0.90:
                         matches.append(pair)
                     elif (p := corner(a, b, c, v)) is not None:
-                        matches.append(pair | {"corner": p})
+                        if min(dist(n.xy, (p["x"], p["y"])) for n in (a, b)) > 1:
+                            pair["corner"] = p
+                        matches.append(pair)
                     elif not pair["createsCycle"] and min(left, right) < -0.992 and max(left, right) < -0.5:
                         # A break just before a bend may leave only one arm
                         # on the original axis. Show the direct option explicitly.
@@ -510,7 +516,10 @@ def edit(graph, ops):
                     raise ValueError("両端点を選択してください")
                 u, e = adj[i][0]
                 v, f = adj[j][0]
-                bend = corner(ns[i], ns[j], ns[u], ns[v])
+                # Nearly facing ends can have intersecting rays. Keep the
+                # straight bridge shown by gaps() in that case.
+                direct = cosine(ns[i], ns[u], ns[j]) < -0.90 and cosine(ns[j], ns[v], ns[i]) < -0.90
+                bend = None if direct else corner(ns[i], ns[j], ns[u], ns[v])
                 if bend and min(dist(ns[t].xy, (bend["x"], bend["y"])) for t in (i, j)) > 1:
                     k = add(**bend)
                     connect(i, k, e.group, e)

@@ -1389,3 +1389,241 @@ dialog.diagnosis::backdrop {
   font-size: 13px;
   height: 28px;
 }
+
+.guide {
+  padding: 18px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  background: var(--muted);
+}
+.guide-header h1 {
+  margin: 0 8px;
+}
+.guide-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 352px;
+  gap: 14px;
+  min-height: 0;
+  flex: 1;
+}
+.guide label {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.guide input[type='number'] {
+  width: 58px;
+  height: 30px;
+  padding: 0 5px;
+}
+.guide-tools {
+  border-top: 1px solid var(--line);
+  border-bottom: none !important;
+}
+.guide-tools button,
+.guide-controls button {
+  padding: 0 9px;
+}
+.guide-controls button.pipe-mark[aria-pressed='true'] {
+  color: white;
+  border-color: var(--teal);
+  background: var(--teal);
+}
+.guide-controls button.other-mark[aria-pressed='true'] {
+  color: white;
+  border-color: #813cb1;
+  background: #813cb1;
+}
+.guide-scores {
+  min-height: 0;
+  padding: 17px;
+  border: 1px solid var(--line);
+  background: white;
+  border-radius: 10px;
+}
+.guide-scores h2 {
+  margin: 0;
+}
+.guide-scores p {
+  margin: 7px 0 12px;
+  line-height: 1.7;
+}
+.guide-scores p strong {
+  color: #aa3d0b;
+}
+.guide-scores .row {
+  margin-top: 18px;
+}
+.guide-scores .guide-caution {
+  color: #975100;
+  padding: 8px 10px;
+  background: #fff4e5;
+  border-radius: 6px;
+}
+.guide-caution button {
+  margin-top: 6px;
+}
+.guide-scores .rank {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) 58px 58px;
+  align-items: center;
+  text-align: center;
+  font-size: 13px;
+  padding: 0 9px;
+  gap: 2px;
+  border: 1px solid transparent;
+  border-bottom-color: var(--line);
+  border-radius: 0;
+  font-weight: 500;
+  height: 38px;
+}
+.rank span:first-child {
+  text-align: left;
+}
+.guide-scores .heading {
+  height: 29px;
+  font-weight: bold;
+  color: var(--dim);
+  background: var(--muted);
+}
+.guide-scores button.rank[aria-pressed='true'] {
+  font-weight: bold;
+  color: #00685f;
+  background: var(--pale);
+  border-radius: 5px;
+}
+@media (max-width: 1050px) {
+  .guide {
+    padding: 10px;
+  }
+  .guide-layout {
+    grid-template-columns: minmax(0, 1fr) 310px;
+    gap: 8px;
+  }
+  .guide-scores {
+    padding: 12px;
+  }
+  .guide-scores .rank {
+    font-size: 12px;
+    grid-template-columns: minmax(0, 1fr) 50px 50px;
+  }
+  .guide-controls,
+  .guide-tools {
+    gap: 5px;
+  }
+  .guide-tools small {
+    font-size: 11px;
+  }
+  .compare > .row {
+    flex-wrap: wrap;
+  }
+}
+
+.app label.guide-pattern {
+  justify-content: flex-start;
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  margin-bottom: 13px;
+}
+.guide-scores .training {
+  margin-bottom: 12px;
+  color: var(--teal);
+  background: var(--pale);
+  border-color: #a7d9d2;
+}
+
+.modal.issue-modal {
+  width: min(680px, 100%);
+}
+.gap-list {
+  max-height: 290px;
+  overscroll-behavior: contain;
+}
+.issue.marked {
+  background: var(--pale);
+}
+.gap-list .issue {
+  padding: 6px 5px;
+}
+.gap-list label {
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gap-limit {
+  margin-top: 18px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--muted);
+}
+.gap-limit input[type='number'] {
+  width: 85px;
+}
+.repair-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 170px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--muted);
+}
+.repair-preview svg {
+  width: 100%;
+  display: block;
+  background: #e8edef;
+}
+.repair-preview div {
+  padding: 12px 14px;
+  align-self: center;
+}
+.repair-preview p {
+  margin: 7px 0 0;
+}
+.repairs-bar {
+  margin: 9px 0;
+}
+.repairs-bar strong {
+  color: #b54007;
+}
+
+.match-net {
+  font-size: 12px;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--teal);
+}
+.match-net.apart {
+  color: #a0460d;
+}
+@media (max-width: 1240px) {
+  .guide-tools small {
+    display: none;
+  }
+}
+
+.ink-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 6px;
+}
+.ink-range label,
+.app .ink-range input[type='range'] {
+  flex: 1;
+  min-width: 0;
+}
+.ink-range b {
+  width: 25px;
+  text-align: right;
+}
+.ink-range button.text {
+  font-size: 12px;
+  height: 26px;
+  padding: 0 4px;
+}

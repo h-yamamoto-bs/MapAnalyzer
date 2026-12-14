@@ -2,9 +2,12 @@ import { useState, useRef } from 'react'
 import { ArrowRightRegular, CheckmarkCircleFilled, SettingsRegular } from '@fluentui/react-icons'
 import { api, importSpan, Coverage, task, changeMethod, get, methods, metrics, set, useApp } from './core'
 import { Overlay } from './Plan'
+import { Guide } from './Guide'
 export function Compare() {
   const { doc, method, mono } = useApp()
   const [pair, toggle] = useState(false)
+  const [guidance, showGuide] = useState(false)
+  if (guidance) return <Guide close={() => showGuide(false)} />
   if (pair) return <Pair close={() => toggle(false)} />
   return (
     <div className="compare scroll">
@@ -13,6 +16,9 @@ export function Compare() {
           <h1>手法比較</h1>
           <p>同じ図面で抽出結果を比較します。区間数や処理時間は精度を表す値ではありません。</p>
         </div>
+        <button onClick={() => showGuide(true)}>
+          見本で比較{doc!.guidance?.marks.length ? ' ・ ' + doc!.guidance.marks.length : ''}
+        </button>
         <button className="primary" onClick={() => toggle(true)}>
           2 枚を同期比較
         </button>

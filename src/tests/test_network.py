@@ -243,3 +243,12 @@ def test_merge_keeps_levels_and_declines_conflicting_values():
     assert merged.nodes[1].elevation == 1.4
     with pytest.raises(ValueError):
         apply(apply(g, "elevation", id=1, elevation=2), "merge", id=1, other=2)
+
+
+def test_nearly_facing_ends_use_the_same_straight_line_as_preview():
+    g = make_graph([(50, 28), (100, 10), (125, 10), (175, 28)], [(0, 1), (2, 3)])
+    (pair,) = gaps(g)
+    assert "corner" not in pair and pair["pixels"] == 25
+    fixed = apply(g, "bridge", id=pair["a"], other=pair["b"])
+    assert len(fixed.nodes) == 4
+    assert {fixed.edges[-1].a, fixed.edges[-1].b} == {1, 2}
