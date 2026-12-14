@@ -16,6 +16,8 @@ def save(file):
         "network.json",
         "lines.csv",
         "simulation.json",
+        "simulation.csv",
+        "network.rpt",
         "network.inp",
         "drainage.png",
     ):

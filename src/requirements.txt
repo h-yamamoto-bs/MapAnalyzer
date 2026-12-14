@@ -7,3 +7,4 @@ pydantic==2.14.4
 uvicorn==0.57.0
 python-multipart==0.0.34
 swmm-toolkit==0.15.5
+pyobjc-framework-Vision==13.1; sys_platform == "darwin"

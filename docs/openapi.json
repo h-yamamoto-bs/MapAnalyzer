@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "MapAnalyzer REST API",
-    "version": "1.0.0"
+    "version": "1.1.0"
   },
   "paths": {
     "/api/v1/health": {
@@ -43,6 +43,8 @@
                 "color.pdf",
                 "scan.jpg",
                 "dashed.pdf",
+                "grated.pdf",
+                "grated.png",
                 "west.png",
                 "book.pdf"
               ],
@@ -116,6 +118,138 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Analysis"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/labels": {
+      "post": {
+        "summary": "Labels",
+        "description": "Find discharge annotations locally, without changing graph roles.",
+        "operationId": "labels_api_v1_labels_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_labels_api_v1_labels_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TextSearch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/follow": {
+      "post": {
+        "summary": "Follow Plan",
+        "description": "Preview centerline between 2–12 anchors. Use a JSON array of [x, y] pairs in analysis pixels.",
+        "operationId": "follow_plan_api_v1_follow_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_follow_plan_api_v1_follow_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Followed"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/compare": {
+      "post": {
+        "summary": "Compare Plans",
+        "description": "Bidirectional centerline overlap and unmatched intervals in pixels.",
+        "operationId": "compare_plans_api_v1_compare_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Comparison"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Differences"
                 }
               }
             }
@@ -339,6 +473,150 @@
         ],
         "title": "Analysis"
       },
+      "Balance": {
+        "properties": {
+          "initialM3": {
+            "type": "number",
+            "title": "Initialm3"
+          },
+          "inflowM3": {
+            "type": "number",
+            "title": "Inflowm3"
+          },
+          "outflowM3": {
+            "type": "number",
+            "title": "Outflowm3"
+          },
+          "floodM3": {
+            "type": "number",
+            "title": "Floodm3"
+          },
+          "otherLossM3": {
+            "type": "number",
+            "title": "Otherlossm3"
+          },
+          "finalM3": {
+            "type": "number",
+            "title": "Finalm3"
+          },
+          "residualM3": {
+            "type": "number",
+            "title": "Residualm3"
+          },
+          "relativePercent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relativepercent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "initialM3",
+          "inflowM3",
+          "outflowM3",
+          "floodM3",
+          "otherLossM3",
+          "finalM3",
+          "residualM3",
+          "relativePercent"
+        ],
+        "title": "Balance"
+      },
+      "Blank": {
+        "properties": {
+          "start": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Start"
+          },
+          "end": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "End"
+          },
+          "pixels": {
+            "type": "number",
+            "title": "Pixels"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "pixels"
+        ],
+        "title": "Blank"
+      },
+      "Body_follow_plan_api_v1_follow_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "anchors": {
+            "type": "string",
+            "title": "Anchors"
+          },
+          "settings": {
+            "type": "string",
+            "title": "Settings",
+            "default": "{}"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "anchors"
+        ],
+        "title": "Body_follow_plan_api_v1_follow_post"
+      },
+      "Body_labels_api_v1_labels_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "settings": {
+            "type": "string",
+            "title": "Settings",
+            "default": "{}"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_labels_api_v1_labels_post"
+      },
       "Body_parse_api_v1_analyze_post": {
         "properties": {
           "file": {
@@ -387,6 +665,62 @@
         ],
         "title": "Change"
       },
+      "Comparison": {
+        "properties": {
+          "left": {
+            "$ref": "#/components/schemas/Graph"
+          },
+          "right": {
+            "$ref": "#/components/schemas/Graph"
+          },
+          "tolerance": {
+            "type": "number",
+            "maximum": 30.0,
+            "minimum": 0.1,
+            "title": "Tolerance",
+            "default": 3
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "left",
+          "right"
+        ],
+        "title": "Comparison"
+      },
+      "Coverage": {
+        "properties": {
+          "total": {
+            "type": "number",
+            "title": "Total"
+          },
+          "matched": {
+            "type": "number",
+            "title": "Matched"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            },
+            "type": "array",
+            "title": "Runs"
+          },
+          "omitted": {
+            "type": "integer",
+            "title": "Omitted"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "total",
+          "matched",
+          "runs",
+          "omitted"
+        ],
+        "title": "Coverage"
+      },
       "Detection": {
         "properties": {
           "graph": {
@@ -399,6 +733,13 @@
             "type": "array",
             "title": "Gaps"
           },
+          "taps": {
+            "items": {
+              "$ref": "#/components/schemas/Tap"
+            },
+            "type": "array",
+            "title": "Taps"
+          },
           "ms": {
             "type": "integer",
             "title": "Ms"
@@ -408,9 +749,27 @@
         "required": [
           "graph",
           "gaps",
+          "taps",
           "ms"
         ],
         "title": "Detection"
+      },
+      "Differences": {
+        "properties": {
+          "left": {
+            "$ref": "#/components/schemas/Coverage"
+          },
+          "right": {
+            "$ref": "#/components/schemas/Coverage"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "left",
+          "right"
+        ],
+        "title": "Differences"
       },
       "Edge": {
         "properties": {
@@ -462,6 +821,56 @@
         ],
         "title": "Edge"
       },
+      "Followed": {
+        "properties": {
+          "points": {
+            "items": {
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array",
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "type": "array",
+            "title": "Points"
+          },
+          "length": {
+            "type": "number",
+            "title": "Length"
+          },
+          "unsupported": {
+            "type": "number",
+            "title": "Unsupported"
+          },
+          "blanks": {
+            "items": {
+              "$ref": "#/components/schemas/Blank"
+            },
+            "type": "array",
+            "title": "Blanks"
+          },
+          "downsampled": {
+            "type": "boolean",
+            "title": "Downsampled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "points",
+          "length",
+          "unsupported",
+          "blanks",
+          "downsampled"
+        ],
+        "title": "Followed"
+      },
       "Frame": {
         "properties": {
           "t": {
@@ -492,6 +901,20 @@
           "flood": {
             "type": "number",
             "title": "Flood"
+          },
+          "floodByNode": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Floodbynode"
+          },
+          "nodeDepths": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Nodedepths"
           }
         },
         "type": "object",
@@ -500,7 +923,9 @@
           "flows",
           "depths",
           "discharge",
-          "flood"
+          "flood",
+          "floodByNode",
+          "nodeDepths"
         ],
         "title": "Frame"
       },
@@ -527,13 +952,23 @@
                 "type": "null"
               }
             ]
+          },
+          "createsCycle": {
+            "type": "boolean",
+            "title": "Createscycle"
+          },
+          "bend": {
+            "type": "boolean",
+            "title": "Bend",
+            "default": false
           }
         },
         "type": "object",
         "required": [
           "a",
           "b",
-          "pixels"
+          "pixels",
+          "createsCycle"
         ],
         "title": "Gap"
       },
@@ -670,6 +1105,11 @@
             "title": "Outlet",
             "default": false
           },
+          "ignoreRepair": {
+            "type": "boolean",
+            "title": "Ignorerepair",
+            "default": false
+          },
           "inlet": {
             "type": "boolean",
             "title": "Inlet",
@@ -711,6 +1151,39 @@
         ],
         "title": "Node"
       },
+      "NodeStats": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "maxDepth": {
+            "type": "number",
+            "title": "Maxdepth"
+          },
+          "maxFlood": {
+            "type": "number",
+            "title": "Maxflood"
+          },
+          "floodM3": {
+            "type": "number",
+            "title": "Floodm3"
+          },
+          "nonConverged": {
+            "type": "integer",
+            "title": "Nonconverged"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "maxDepth",
+          "maxFlood",
+          "floodM3",
+          "nonConverged"
+        ],
+        "title": "NodeStats"
+      },
       "Operation": {
         "properties": {
           "action": {
@@ -719,6 +1192,10 @@
               "connect",
               "move",
               "split",
+              "extend",
+              "insert",
+              "route",
+              "batch",
               "delete",
               "cross",
               "merge",
@@ -736,6 +1213,7 @@
               "isolate",
               "diameters",
               "bridge",
+              "ignoreRepair",
               "inflow"
             ],
             "title": "Action"
@@ -781,6 +1259,76 @@
               }
             ],
             "title": "Y"
+          },
+          "to_x": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To X"
+          },
+          "to_y": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Y"
+          },
+          "snap": {
+            "type": "number",
+            "maximum": 30.0,
+            "minimum": 0.0,
+            "title": "Snap",
+            "default": 3
+          },
+          "points": {
+            "items": {
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array",
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "type": "array",
+            "maxItems": 512,
+            "title": "Points"
+          },
+          "ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 16000,
+            "title": "Ids"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "assign",
+              "newGroup",
+              "delete",
+              "keep"
+            ],
+            "title": "Mode",
+            "default": "assign"
           },
           "group": {
             "anyOf": [
@@ -878,6 +1426,45 @@
         ],
         "title": "Operation"
       },
+      "Run": {
+        "properties": {
+          "edge": {
+            "type": "integer",
+            "title": "Edge"
+          },
+          "x": {
+            "type": "number",
+            "title": "X"
+          },
+          "y": {
+            "type": "number",
+            "title": "Y"
+          },
+          "to_x": {
+            "type": "number",
+            "title": "To X"
+          },
+          "to_y": {
+            "type": "number",
+            "title": "To Y"
+          },
+          "length": {
+            "type": "number",
+            "title": "Length"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "edge",
+          "x",
+          "y",
+          "to_x",
+          "to_y",
+          "length"
+        ],
+        "title": "Run"
+      },
       "Scenario": {
         "properties": {
           "graph": {
@@ -931,6 +1518,13 @@
             "minimum": 0.01,
             "title": "Surface",
             "default": 2
+          },
+          "routingStep": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.05,
+            "title": "Routingstep",
+            "default": 0.25
           }
         },
         "additionalProperties": false,
@@ -1041,6 +1635,11 @@
             "title": "Invert",
             "default": false
           },
+          "denoise": {
+            "type": "boolean",
+            "title": "Denoise",
+            "default": true
+          },
           "pdf_styles": {
             "items": {
               "type": "string"
@@ -1056,9 +1655,37 @@
       },
       "Simulation": {
         "properties": {
+          "balance": {
+            "$ref": "#/components/schemas/Balance"
+          },
+          "nodeStats": {
+            "items": {
+              "$ref": "#/components/schemas/NodeStats"
+            },
+            "type": "array",
+            "title": "Nodestats"
+          },
+          "outfallPeaks": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Outfallpeaks"
+          },
+          "localErrors": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Localerrors"
+          },
           "engine": {
             "type": "string",
             "title": "Engine"
+          },
+          "report": {
+            "type": "string",
+            "title": "Report"
           },
           "frames": {
             "items": {
@@ -1145,7 +1772,12 @@
         },
         "type": "object",
         "required": [
+          "balance",
+          "nodeStats",
+          "outfallPeaks",
+          "localErrors",
           "engine",
+          "report",
           "frames",
           "error",
           "warnings",
@@ -1161,6 +1793,79 @@
         ],
         "title": "Simulation"
       },
+      "Tap": {
+        "properties": {
+          "x": {
+            "type": "number",
+            "title": "X"
+          },
+          "y": {
+            "type": "number",
+            "title": "Y"
+          },
+          "createsCycle": {
+            "type": "boolean",
+            "title": "Createscycle"
+          },
+          "node": {
+            "type": "integer",
+            "title": "Node"
+          },
+          "edge": {
+            "type": "integer",
+            "title": "Edge"
+          },
+          "pixels": {
+            "type": "number",
+            "title": "Pixels"
+          }
+        },
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "createsCycle",
+          "node",
+          "edge",
+          "pixels"
+        ],
+        "title": "Tap"
+      },
+      "TextSearch": {
+        "properties": {
+          "engine": {
+            "type": "string",
+            "title": "Engine"
+          },
+          "languages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Languages"
+          },
+          "labels": {
+            "items": {
+              "$ref": "#/components/schemas/Label"
+            },
+            "type": "array",
+            "title": "Labels"
+          },
+          "enhanced": {
+            "type": "boolean",
+            "title": "Enhanced",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "engine",
+          "languages",
+          "labels"
+        ],
+        "title": "TextSearch"
+      },
       "Updated": {
         "properties": {
           "graph": {
@@ -1172,12 +1877,20 @@
             },
             "type": "array",
             "title": "Gaps"
+          },
+          "taps": {
+            "items": {
+              "$ref": "#/components/schemas/Tap"
+            },
+            "type": "array",
+            "title": "Taps"
           }
         },
         "type": "object",
         "required": [
           "graph",
-          "gaps"
+          "gaps",
+          "taps"
         ],
         "title": "Updated"
       },

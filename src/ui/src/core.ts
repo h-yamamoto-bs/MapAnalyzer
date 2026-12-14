@@ -3,6 +3,7 @@ export type Point = { x: number; y: number }
 export type Vertex = Point & {
   id: number
   outlet: boolean
+  ignoreRepair: boolean
   inlet: boolean
   inflow: number | null
   elevation: number | null
@@ -18,8 +19,9 @@ export type Edge = {
 }
 export type Group = { id: number; color: string; name: string }
 export type Graph = { nodes: Vertex[]; edges: Edge[]; groups: Group[]; scale: number }
-type Gap = { a: number; b: number; pixels: number; corner?: Point }
-export type Snapshot = { graph: Graph; gaps: Gap[] }
+type Gap = { createsCycle: boolean; bend: boolean; a: number; b: number; pixels: number; corner?: Point }
+export type Tap = Point & { createsCycle: boolean; node: number; edge: number; pixels: number }
+export type Snapshot = { graph: Graph; gaps: Gap[]; taps: Tap[] }
 export type Result = Snapshot & { ms: number; edited?: boolean }
 export type Settings = {
   pdf_styles: string[]
@@ -32,6 +34,7 @@ export type Settings = {
   page: number
   color: string | null
   color_range: number
+  denoise: boolean
   invert: boolean
   roi: number[] | null
 }
@@ -39,7 +42,7 @@ export type Drawing = {
   recommended: string
   reason: string
   pdfStyles: Record<string, number>
-  outletLabels: (Point & { label: string })[]
+  outletLabels: (Point & { label: string; source?: string })[]
   width: number
   height: number
   image: string
@@ -50,7 +53,19 @@ export type Drawing = {
 }
 export type Mode = 'plan' | 'compare' | 'sim'
 export type Tool =
-  'pointer' | 'hand' | 'connect' | 'draw' | 'split' | 'outlet' | 'inlet' | 'roi' | 'color' | 'ruler' | 'trace'
+  | 'pointer'
+  | 'hand'
+  | 'connect'
+  | 'draw'
+  | 'split'
+  | 'outlet'
+  | 'inlet'
+  | 'roi'
+  | 'color'
+  | 'ruler'
+  | 'trace'
+  | 'follow'
+  | 'box'
 export type Pick = { kind: 'node' | 'edge' | 'group'; id: number }
 export type Op = {
   action: string
@@ -69,30 +84,62 @@ export type Scenario = {
   roughness: number
   depth: number
   surface: number
+  routingStep: number
 }
 export type Hydro = {
   engine: string
+  report: string
+  balance: {
+    initialM3: number
+    finalM3: number
+    inflowM3: number
+    outflowM3: number
+    floodM3: number
+    otherLossM3: number
+    residualM3: number
+    relativePercent: number | null
+  }
+  nodeStats: { id: number; maxDepth: number; maxFlood: number; floodM3: number; nonConverged: number }[]
+  localErrors: Record<number, number>
+  outfallPeaks: number[]
   error: number
   excluded: number
   assumed: number
   elevations: Record<number, number>
+  junctions: number[]
   outlets: number[]
   links: [number, number, number][]
   warnings: string[]
-  frames: { t: number; flows: number[]; depths: number[]; discharge: number[]; flood: number }[]
+  frames: {
+    t: number
+    flows: number[]
+    depths: number[]
+    discharge: number[]
+    flood: number
+    floodByNode: Record<number, number>
+    nodeDepths: number[]
+  }[]
 }
 export const methods: Record<string, [string, string]> = {
+  previous: [
+    '前回の図面',
+    '再解析前に選んだ結果を保持。編集した区間、流入点、放流口、管径と縮尺を引き継ぎます。',
+  ],
   hybrid: ['多方向フィルタ', '線幅の分布を調べ、18 方向に続く線を残して文字や細い壁線を除きます。'],
   vector: ['PDF ベクター', 'PDFの線幅や色から描画パスを抽出。破線も連続線として扱います。'],
   width: ['線幅フィルタ', '細い壁線や文字を取り除き、太い線の中心を追跡します。'],
   contrast: ['高濃度の連結線', '暗部の濃度分布から主要な連結線を選別。短い独立線は省かれます。'],
   pixel: ['連続ピクセル', '暗い画素のつながりを細線化。細い配管も残します。'],
   adaptive: ['局所二値化', '周囲との明るさの差を使い、スキャンの濃淡に対応します。'],
-  repeats: [
-    '反復矩形の除去',
-    '寸法や位置の揃う矩形が 3 個以上あるときに輪郭を除去。実際の網目も消える場合があります。',
+  repeats: ['反復矩形の除去', '整列した矩形や複数の設備枠を除去します。実際の網目も消える場合があります。'],
+  grating: [
+    '格子蓋の中心線',
+    '小さな網目が連続する帯を側溝としてまとめます。実際の管網である場合は連続ピクセルと比較してください。',
   ],
-  dashes: ['破線補完', '繰り返す短線を直線として復元し、縦横の隙間も補完。誤接続に注意してください。'],
+  dashes: [
+    '破線補完',
+    '短線の繰り返しを検出して空白を補います。斜めの破線にも対応。誤接続に注意してください。',
+  ],
   hough: ['直線検出', 'ハフ変換で長い直線を検出。短い隙間を補います。'],
   color: ['色抽出', '彩度のある線を抽出。特定色の指定もできます。'],
 }
@@ -102,6 +149,8 @@ export const examples: Record<string, string> = {
   'parallel.pdf': '平行管と交差',
   'color.pdf': 'カラー配管',
   'dashed.pdf': '破線の配管',
+  'grated.pdf': '格子蓋の側溝（PDF）',
+  'grated.png': '格子蓋の側溝（画像）',
   'scan.jpg': '傾いたスキャン',
   'west.png': '白黒の画像',
   'book.pdf': '複数ページの図面',
@@ -115,6 +164,7 @@ export const settings: Settings = {
   gap: 0,
   tolerance: 2.5,
   resolution: 1800,
+  denoise: true,
   invert: false,
   color: null,
   color_range: 60,
@@ -128,6 +178,7 @@ const scenario: Scenario = {
   roughness: 0.013,
   depth: 2,
   surface: 2,
+  routingStep: 0.25,
 }
 const token = new URLSearchParams(location.hash.slice(1)).get('token')
 if (token) {
@@ -288,12 +339,20 @@ type State = {
   past: Snapshot[]
   future: Snapshot[]
   opacity: number
-  review?: 'cycles' | 'missing' | 'manual'
+  review?: 'cycles' | 'missing' | 'manual' | 'outlets'
   overlay: boolean
   mono: boolean
   markers: boolean
   scenario: Scenario
   hydro?: Hydro
+  baseline?: {
+    method: string
+    scenario: Scenario
+    trace: { t: number; q: number }[]
+    graph: Graph
+    error: number
+    balance: Hydro['balance']
+  }
   dialog: '' | 'open' | 'help' | 'export' | 'settings' | 'issues' | 'scale'
   draft: Settings
   zoomTarget?: Point
@@ -353,8 +412,20 @@ export async function task(label: string, fn: () => Promise<void>) {
 export function confirmReplace() {
   return !get().dirty || confirm('未保存の変更を破棄して図面を読み込みますか？')
 }
-export async function load(source: string | File, opts: Settings = settings, rerun = false) {
-  if (!confirmReplace()) return
+export async function load(source: string | File, opts: Settings = settings, rerun = false, retain = '') {
+  const old = get().doc
+  const before = rerun && old && old.settings.page === opts.page && retain ? old.results[retain] : undefined
+  if (before && old) {
+    if (
+      get().dirty &&
+      Object.entries(old.results).some(([key, r]) => key !== retain && r.edited) &&
+      !confirm(
+        methods[retain][0] +
+          'だけを前回の図面として残します。他の手法の未保存の変更を破棄して再解析しますか？',
+      )
+    )
+      return
+  } else if (!confirmReplace()) return
   await task('図面を解析中', async () => {
     const demo = typeof source === 'string'
     let file = demo ? new File([await (await api('examples/' + source)).blob()], source) : source
@@ -372,6 +443,8 @@ export async function load(source: string | File, opts: Settings = settings, rer
       )
         throw Error('プロジェクト形式が違います')
       doc = p.doc
+      if (doc.settings) doc.settings.denoise ??= false
+      if (p.scenario && typeof p.scenario === 'object') p.scenario.routingStep ??= scenario.routingStep
       method = p.method
       title = String(p.title)
       const bad = () => Error('プロジェクトの内容を確認してください')
@@ -383,7 +456,11 @@ export async function load(source: string | File, opts: Settings = settings, rer
         doc.warnings.some((v) => typeof v !== 'string') ||
         !Array.isArray(doc.outletLabels) ||
         !doc.outletLabels.every(
-          (n) => Number.isFinite(n.x) && Number.isFinite(n.y) && typeof n.label === 'string',
+          (n) =>
+            Number.isFinite(n.x) &&
+            Number.isFinite(n.y) &&
+            typeof n.label === 'string' &&
+            (n.source === undefined || typeof n.source === 'string'),
         )
       )
         throw bad()
@@ -445,11 +522,27 @@ export async function load(source: string | File, opts: Settings = settings, rer
           ends = metrics(r.graph).ends
         if (ends.length > 1) {
           ends.sort((a, b) => a.x - b.x)
-          ends[ends.length - 1].outlet = true
-          ends[0].inlet = true
+          const graph = r.graph
+          const operations = [
+            { action: 'outlet', id: ends.at(-1)!.id },
+            { action: 'inlet', id: ends[0].id },
+          ]
+          doc.results[method] = { ...r, ...(await (await api('edit', { graph, operations })).json()) }
         }
       }
       if (rerun) title = get().title
+      if (before && old) {
+        params = get().scenario
+        const sx = doc.width / old.width,
+          sy = doc.height / old.height
+        const graph: Graph = {
+          ...before.graph,
+          nodes: before.graph.nodes.map((n) => ({ ...n, x: n.x * sx, y: n.y * sy })),
+          scale: before.graph.scale * (Math.max(old.width, old.height) / Math.max(doc.width, doc.height)),
+        }
+        const saved = await (await api('edit', { graph, operations: [] })).json()
+        doc.results.previous = { ...saved, ms: 0, edited: !!before.edited }
+      }
     }
     changeMethod(method)
     set({
@@ -457,9 +550,11 @@ export async function load(source: string | File, opts: Settings = settings, rer
       title,
       file,
       scenario: params,
+      baseline: undefined,
       draft: doc.settings,
       dialog: '',
-      dirty: false,
+      dirty: rerun,
+      notice: before ? '前回の図面を手法比較に残しました。' : '',
       opacity: 0.88,
       markers: true,
       mono: true,
@@ -534,4 +629,28 @@ export function removeSelected() {
       () => ({ selection: undefined }),
     )
   }
+}
+
+export type Run = Point & { edge: number; to_x: number; to_y: number; length: number }
+export type Coverage = { total: number; matched: number; runs: Run[]; omitted: number }
+
+export function importSpan(source: string, target: string, span: Run, snap: number) {
+  return task('差分を取り込み中', async () => {
+    const { doc, method, past } = get()
+    const edge = doc!.results[source].graph.edges.find((e) => e.id === span.edge)!
+    const { x, y, to_x, to_y } = span
+    const r = doc!.results[target]
+    const op = { action: 'insert', x, y, to_x, to_y, snap, diameter: edge.diameter, closed: edge.closed }
+    const next: Snapshot = await (await api('edit', { graph: r.graph, operations: [op] })).json()
+    const id = next.graph.edges.at(-1)!.id
+    changeMethod(target)
+    replace(next, {
+      past: [...(target === method ? past.slice(-59) : []), r],
+      future: [],
+      selection: { kind: 'edge', id },
+      markers: true,
+      zoomTarget: { x: (x + to_x) / 2, y: (y + to_y) / 2 },
+      notice: methods[target][0] + 'に区間を追加しました。接続先と管径を確認してください。',
+    })
+  })
 }

@@ -15,3 +15,12 @@ map-example-output/
 .env
 .env.*
 *.pem
+# Local exports and drawings should remain outside source control.
+local-drawings/
+network.inp
+network.rpt
+network.json
+simulation.json
+simulation.csv
+lines.csv
+drainage.png

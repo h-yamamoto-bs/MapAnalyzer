@@ -22,6 +22,7 @@ class Scenario(Record):
     roughness: float = Field(0.013, ge=0.005, le=0.1)
     depth: float = Field(2, ge=0.1, le=100)
     surface: float = Field(2, ge=0.01, le=10000)
+    routingStep: float = Field(0.25, ge=0.05, le=1)
 
 
 def stamp(sec):
@@ -85,7 +86,7 @@ def prepare(run):
         "END_DATE 01/01/2025",
         f"END_TIME {stamp(run.duration)}",
         f"REPORT_STEP {stamp(step)}",
-        "ROUTING_STEP 0.25",
+        f"ROUTING_STEP {run.routingStep:.6f}",
         "VARIABLE_STEP 0.75",
         "MINIMUM_STEP 0.05",
         "THREADS 1",
@@ -203,4 +204,8 @@ def simulate(run):
             raise ValueError(
                 "SWMM 計算エラー " + (detail[:200] or "計算環境・管径・標高・接続を確認してください")
             )
-        return model | json.loads((folder / "response.json").read_text())
+        data = json.loads((folder / "response.json").read_text())
+        data["localErrors"] = {int(k): v for k, v in data["localErrors"].items()}
+        for f in data["frames"]:
+            f["floodByNode"] = {int(k): v for k, v in f["floodByNode"].items()}
+        return model | data | {"report": (folder / "network.rpt").read_text(errors="replace")}

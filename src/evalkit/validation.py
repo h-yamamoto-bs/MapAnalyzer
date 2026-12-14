@@ -50,9 +50,7 @@ def validation_cases(seed=930081, count=36, prefix="validation"):
         rot = cv.getRotationMatrix2D((660, 440), rng.uniform(-7, 7), rng.uniform(0.89, 1.02))
         truth = [[(rot @ [x, y, 1]).tolist() for x, y in path] for path in paths]
         weight = {"pencil": 1, "same-weight": 4}.get(kind, int(rng.integers(4, 9)))
-        color = {"colour": (178, 53, 27), "faint": (151,) * 3, "same-weight": (37,) * 3}.get(
-            kind, (19,) * 3
-        )
+        color = {"colour": (178, 53, 27), "faint": (151,) * 3, "same-weight": (37,) * 3}.get(kind, (19,) * 3)
         for path in truth:
             cv.polylines(mat, [np.rint(path).astype("int32")], False, color, weight, cv.LINE_AA)
         if kind == "break":

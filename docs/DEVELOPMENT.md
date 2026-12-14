@@ -4,6 +4,8 @@
 
 - `src/mapanalyzer/vision.py` がPDFからの線抽出、描画、画像処理、細線化、グラフ化、初期手法選択を担当します。PDFiumへのアクセスは直列化しています。
 - `network.py` が表示グループ、データ検査、編集、断線候補を扱います。連続ピクセルの追跡では上下左右と斜めの近傍を調べ、直交経路がある場合の余分な斜辺を除きます。分岐画素の塊をまとめ、単純な閉路も辿ります。
+- `compare.py` は中心線に沿って他方と一致する区間を幾何的に計算します。`follow.py` はOpenCVのIntelligent Scissorsに線の中心を優先するコストを与え、指定した点の間をたどります。
+- `ocr.py` は任意の文字検索を担当します。`apple_text.py` はMacのVisionを専用プロセスから呼びます。ほかのOSではインストール済みのTesseractを使います。検索結果は放流口に関係する語と位置に絞ります。
 - `hydraulic.py` は計算用モデルとINPを作ります。`worker.py` で計算ごとにSWMMを別プロセスで起動します。通常終了時に作業用の一時ディレクトリは削除します。
 - `api.py` と `schemas.py` がREST APIです。`web/` は同梱のビルド済みフロントエンドです。`desktop.py` のみがネイティブウィンドウと保存ダイアログを提供します。
 - `src/ui/src` にReactの画面があります。2DはSVG、3DはThree.js、状態管理はZustandです。ブラウザ版はFile APIとダウンロードを使用します。
@@ -44,6 +46,12 @@ node licenses.mjs
 - macOSのネイティブウィンドウで平面図、3Dキャンバス、SWMMの再生、保存処理を確認しました。保存先を選ぶOSダイアログは自動試験時に一時パスに置き換えています。
 - Windows向けはPython 3.11 x64用のWeb依存パッケージ取得を確認しました。Windows実機でのWebView2、ダイアログ、GPU、企業のネットワーク設定下での導入は未検証です。
 - `npm audit` と開発・実行環境の `pip-audit` を用いました。監査時点のパッケージに対する照合であり、将来の依存解決や同梱されたネイティブコードの安全性を保証しません。
+
+### 検証の再実行
+
+APIを変更したら `PYTHONPATH=src .venv/bin/python src/evalkit/specs.py` でOpenAPIと設定スキーマを出力します。テストで配布仕様と実行中の応答を比較します。
+
+[GitHub Actions](../.github/workflows/verify.yml)でPythonテストをLinux・Windows・macOSで、Chromium操作テストをLinuxで実行します。Web専用版のZIPではワークフローとデスクトップ用ファイルを外します。Macの画像OCRのブラウザ試験はMac上で実行します。画像処理の比較は[精度検証](EVALUATION.md)の手順で再実行できます。
 
 ## 配布
 

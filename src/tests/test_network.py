@@ -117,3 +117,129 @@ def test_editor_split_does_not_change_storage_or_flow():
     assert [f["discharge"] for f in a["frames"]] == [f["discharge"] for f in b["frames"]]
     fixed = apply(split, "elevation", id=3, elevation=0.25)
     assert 3 in prepare(Scenario(graph=fixed))["junctions"]
+
+
+def test_extend_t_and_preserve_attributes():
+    from mapanalyzer.network import taps
+
+    g = make_graph(
+        [(100, 40), (100, 80), (10, 100), (420, 100), (0, 105), (440, 105)], [(0, 1), (2, 3), (4, 5)]
+    )
+    g = apply(g, "edge", id=0, diameter=165)
+    g = apply(g, "edge", id=1, diameter=700)
+    (candidate,) = taps(g)
+    assert candidate == {"node": 1, "edge": 1, "x": 100.0, "y": 100.0, "pixels": 20.0, "createsCycle": False}
+    assert not taps(g, 12)
+    extended = apply(g, "extend", id=1, other=1)
+    assert not taps(extended)
+    assert len(adjacency(extended)[6]) == 3
+    assert extended.edges[-1].diameter == 165
+    assert extended.edges[-1].group == g.edges[0].group
+    assert extended.edges[-2].diameter == 700
+    assert not taps(apply(g, "outlet", id=1))
+    assert not taps(apply(g, "edge", id=0, closed=True))
+    with pytest.raises(ValueError):
+        apply(g, "extend", id=0, other=1)
+    with pytest.raises(ValueError):
+        apply(g, "extend", id=1, other=0)
+
+
+def test_angled_extension_only_toward_open_edge():
+    from mapanalyzer.network import taps
+
+    g = make_graph([(20, 20), (90, 90), (115, 95), (95, 115)], [(0, 1), (2, 3)])
+    (candidate,) = taps(g)
+    assert candidate["x"] == 105 and candidate["y"] == 105
+    assert candidate["pixels"] == pytest.approx(21.21)
+    assert not taps(apply(g, "edge", id=1, closed=True))
+
+
+def test_batch_keep_assign_remove_atomic():
+    source = make_graph(
+        [(0, 50), (10, 50), (100, 50), (300, 50), (420, 50)], [(0, 1), (1, 2), (2, 3), (3, 4)]
+    )
+    g = apply(source, "batch", ids=[1, 2], mode="newGroup", diameter=250, closed=True)
+    assert len(g.groups) == 2 and g.edges[1].group == g.edges[2].group == 1
+    assert g.edges[2].closed and g.edges[2].diameter == 250
+    assert not g.edges[3].closed and g.edges[3].diameter == 300
+    assert not source.edges[1].closed
+    g = apply(g, "batch", ids=[1, 2], group=0, closed=False)
+    assert len(g.groups) == 1 and not g.edges[1].closed
+    g = apply(g, "batch", ids=[0, 2, 3], mode="keep")
+    assert len(g.nodes) == 5
+    g = apply(g, "batch", ids=[0, 3], mode="delete")
+    assert [v.id for v in g.nodes] == [2, 3] and len(g.edges) == 1
+    for ids in ([], [2, 2], [0, 1], [2, 4]):
+        with pytest.raises(ValueError):
+            apply(g, "batch", ids=ids, mode="keep")
+    assert len(g.nodes) == 2
+
+
+def test_overflow_and_report():
+    result = simulate(Scenario(graph=line(), depth=0.45, rate=150, duration=180, supply=150))
+    assert result["junctions"] == [0]
+    assert "Flow Routing Continuity" in result["report"]
+    peak = max(result["frames"], key=lambda f: f["flood"])
+    assert peak["flood"] > 1
+    assert peak["floodByNode"] == {0: peak["flood"]}
+    assert peak["nodeDepths"][0] == pytest.approx(0.45)
+    assert not result["frames"][0]["floodByNode"]
+
+
+def test_balanced_outfalls_and_nonuniform_last_step():
+    g = make_graph([(400, 100), (100, 100), (700, 100)], [(0, 1), (0, 2)])
+    g = apply(apply(apply(g, "inlet", id=0), "outlet", id=2), "outlet", id=1)
+    sim = simulate(Scenario(graph=g, rate=12, duration=603, supply=300))
+    assert sim["outlets"] == [1, 2]
+    assert sim["frames"][-1]["t"] == 603 and sim["frames"][-2]["t"] == 600
+    peak = max(sim["frames"], key=lambda f: sum(f["discharge"]))
+    left, right = peak["discharge"]
+    assert 5.5 < left < 6.5
+    assert left == pytest.approx(right, abs=0.01)
+    assert abs(sim["error"]) < 1
+
+
+def test_volume_balance_independent_of_report_rounding_and_duplicate_conduits():
+    a = simulate(Scenario(graph=line(), rate=12, duration=180, supply=150, depth=0.45))
+    b = a["balance"]
+    assert b["inflowM3"] == pytest.approx(1.806, abs=0.005)
+    assert b["residualM3"] == pytest.approx(b["inflowM3"] + b["initialM3"] - b["finalM3"] - b["outflowM3"])
+    assert b["relativePercent"] == pytest.approx(a["error"], abs=0.02)
+    assert a["nodeStats"][0]["id"] == 0
+    assert len(a["outfallPeaks"]) == 1
+    assert a["outfallPeaks"][0] >= max(f["discharge"][0] for f in a["frames"]) - 0.00001
+    assert len(a["localErrors"]) <= 5
+    original = simulate(Scenario(graph=line()))
+    split = simulate(Scenario(graph=apply(line(), "split", id=0, x=105, y=50)))
+    assert split["balance"] == original["balance"]
+    assert "ROUTING_STEP 0.100" in prepare(Scenario(graph=line(), routingStep=0.1))["inp"]
+
+
+def test_flood_volume_includes_between_frame_peaks():
+    a = simulate(Scenario(graph=line(), rate=150, duration=600, supply=180, depth=0.45))
+    assert a["balance"]["floodM3"] > 0
+    assert a["balance"]["floodM3"] == pytest.approx(sum(n["floodM3"] for n in a["nodeStats"]), abs=0.0001)
+    assert a["nodeStats"][0]["maxFlood"] >= max(f["flood"] for f in a["frames"]) - 0.00001
+    assert len(a["localErrors"]) <= 5
+
+
+def test_independent_aligned_networks_can_suppress_false_repair_suggestions():
+    for gap in [3, 10, 20, 35, 45]:
+        g = make_graph([(0, 75), (160, 75), (160 + gap, 75), (350, 75)], [(0, 1), (2, 3)])
+        assert len(gaps(g)) == 1
+        ignored = apply(g, "ignoreRepair", id=1)
+        assert not gaps(ignored)
+        assert ignored.edges == g.edges and ignored.nodes[1].ignoreRepair
+        assert gaps(apply(ignored, "ignoreRepair", id=1))
+        assert not gaps(apply(g, "inlet", id=2))
+        assert not gaps(apply(g, "outlet", id=1))
+        assert not gaps(apply(g, "edge", id=0, closed=True))
+
+
+def test_merge_keeps_levels_and_declines_conflicting_values():
+    g = make_graph([(0, 10), (80, 10), (80, 10), (190, 10)], [(0, 1), (2, 3)])
+    g = apply(g, "elevation", id=2, elevation=1.4)
+    merged = apply(g, "merge", id=1, other=2)
+    assert merged.nodes[1].elevation == 1.4
+    with pytest.raises(ValueError):
+        apply(apply(g, "elevation", id=1, elevation=2), "merge", id=1, other=2)

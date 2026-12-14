@@ -1143,3 +1143,249 @@ article b {
   color: var(--teal);
   font-size: 19px;
 }
+.diff-bar {
+  padding: 4px 14px;
+  background-color: #fdfaf5;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.diff-bar b {
+  color: #81400b;
+}
+.diff-bar .row {
+  min-height: 36px;
+}
+.diff-bar button {
+  padding: 4px 10px;
+  min-height: 28px;
+}
+.diff-bar button[aria-label] {
+  font-size: 20px;
+  line-height: 16px;
+}
+.pair > .row label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+}
+@media (max-width: 1180px) {
+  .pair > .row small {
+    display: none;
+  }
+}
+@media (max-width: 880px) {
+  .diff-bar {
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .diff-bar button {
+    font-size: 12px;
+    padding: 4px 6px;
+  }
+  .diff-bar .row {
+    gap: 5px;
+  }
+}
+.bulk {
+  display: grid;
+  gap: 8px;
+}
+.box .target {
+  cursor: pointer;
+}
+.app .box .hint {
+  top: 70px;
+  max-width: calc(100% - 32px);
+}
+.sim-warning,
+.depth-key,
+.depth-key span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.sim-warning {
+  background: #fff2df;
+  color: #8f4810;
+  padding: 5px 10px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  flex-wrap: wrap;
+}
+.sim-warning svg {
+  font-size: 16px;
+}
+.depth-key {
+  position: absolute;
+  top: 68px;
+  right: 18px;
+  padding: 6px 12px;
+  gap: 10px;
+}
+.depth-key i {
+  height: 10px;
+  width: 10px;
+  border-radius: 50%;
+}
+.reference {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+}
+.chart-stats {
+  flex-wrap: wrap;
+  font-size: 14px;
+  row-gap: 4px;
+}
+.app .chart-stats button,
+.app .chart-stats select {
+  padding: 3px 9px;
+  min-height: 0;
+  height: 28px;
+  font-size: 13px;
+}
+.timeline > svg {
+  cursor: crosshair;
+  overflow: hidden;
+}
+.app .spill,
+.app .probe .spill {
+  color: #ac2134;
+  font-size: 13px;
+}
+.app .probe .spill {
+  display: block;
+}
+.sub-stats {
+  font-size: 13px;
+  margin-top: 3px;
+}
+.baseline-legend {
+  color: #915013;
+}
+.baseline-legend:before {
+  content: '';
+  display: inline-block;
+  width: 24px;
+  border-top: 2px dashed #b06113;
+  margin: 0 8px 4px 0;
+}
+@media (max-width: 1000px) {
+  .sim-main .scene-controls {
+    right: 8px;
+  }
+  .sim-main .probe {
+    left: 8px;
+  }
+  .timeline {
+    margin: 6px;
+    padding: 9px 12px;
+  }
+  .chart-stats {
+    gap: 6px;
+  }
+}
+@media (max-width: 840px) {
+  .sim-main .probe {
+    top: 100px;
+  }
+  .sim-main .depth-key {
+    right: 8px;
+  }
+  .sim-main .scene-hint {
+    display: none;
+  }
+}
+.route-panel {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 75px;
+  width: min(560px, calc(100% - 24px));
+  padding: 14px 16px;
+  font-size: 13px;
+}
+.route-panel p {
+  color: var(--dim);
+  margin: 6px 0 12px;
+}
+.route-panel .row {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.route-panel label {
+  white-space: nowrap;
+}
+.route-panel input[type='number'] {
+  width: 64px;
+}
+@media (max-width: 950px) {
+  .app .toolbar button.icon {
+    width: 30px;
+  }
+  .app .toolbar {
+    gap: 1px;
+  }
+}
+.outlet-candidate {
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+dialog.diagnosis {
+  color: inherit;
+  border: 0;
+  margin: auto;
+  width: min(650px, calc(100% - 20px));
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+dialog.diagnosis::backdrop {
+  background: #12233255;
+}
+.balance-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.balance-grid div {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #eff6f6;
+}
+.balance-grid b {
+  display: block;
+  font-size: 16px;
+}
+.diagnosis h3 {
+  margin: 18px 0 12px;
+}
+.diagnosis p {
+  margin: 10px 0;
+}
+.diagnosis table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.diagnosis th,
+.diagnosis td {
+  text-align: right;
+  padding: 5px;
+  border-bottom: 1px solid var(--line);
+}
+.diagnosis th {
+  position: sticky;
+  top: -22px;
+  background: white;
+  color: var(--dim);
+  font-size: 12px;
+}
+.diagnosis td:first-child,
+.diagnosis th:first-child {
+  text-align: left;
+}
+.diagnosis td button {
+  font-size: 13px;
+  height: 28px;
+}

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   CursorRegular,
+  DrawImageRegular,
+  SelectAllOffRegular,
   HandLeftRegular,
   LinkRegular,
   DrawShapeRegular,
@@ -23,6 +25,8 @@ import {
 import {
   get,
   set,
+  api,
+  task,
   useApp,
   metrics,
   Point,
@@ -67,11 +71,13 @@ export function Icon({
 export function Overlay({
   g,
   mini = false,
+  batch,
   moved,
   zoom = 1,
 }: {
   g: Graph
   mini?: boolean
+  batch?: Set<number>
   moved?: Vertex
   zoom?: number
 }) {
@@ -100,8 +106,24 @@ export function Overlay({
         : review === 'missing'
           ? missing.has(e.a) || missing.has(e.b)
           : e.manual
-    const color = review ? (check ? '#d04a23' : '#a9b9c2') : e.closed ? '#777' : m.groups.get(e.group)!.color
-    const on = sel?.kind === 'group' ? e.group === sel.id : sel?.kind === 'edge' ? e.id === sel.id : false
+    const color = batch?.size
+      ? batch.has(e.id)
+        ? '#007b71'
+        : '#a9b9c2'
+      : review && review !== 'outlets'
+        ? check
+          ? '#d04a23'
+          : '#a9b9c2'
+        : e.closed
+          ? '#777'
+          : m.groups.get(e.group)!.color
+    const on = batch
+      ? batch.has(e.id)
+      : sel?.kind === 'group'
+        ? e.group === sel.id
+        : sel?.kind === 'edge'
+          ? e.id === sel.id
+          : false
     seen.add(a.id)
     seen.add(b.id)
     if (!paths.has(e.group)) paths.set(e.group, [])
@@ -131,7 +153,52 @@ export function Overlay({
         </g>
       ))}
       {active}
+      {review === 'outlets' &&
+        doc!.outletLabels.map((l, i) => (
+          <g
+            key={i}
+            className="outlet-tag"
+            transform={'translate(' + l.x + ' ' + l.y + ')'}
+            pointerEvents="none"
+          >
+            <circle r={12 * width} fill="none" stroke="#d04a23" strokeWidth={3 * width} />
+            <line x1="0" y1={-12 * width} x2="0" y2={-46 * width} stroke="#d04a23" strokeWidth={2 * width} />
+            <rect
+              x={-80 * width}
+              y={-86 * width}
+              rx={6 * width}
+              width={160 * width}
+              height={40 * width}
+              fill="#a34417"
+            />
+            <text fill="white" fontSize={21 * width} textAnchor="middle" y={-59 * width}>
+              {l.label}
+            </text>
+          </g>
+        ))}
       {!mini &&
+        !batch &&
+        markers &&
+        doc!.results[method].taps.map((p) => {
+          const a = nodes.get(p.node)!
+          const e = g.edges.find((e) => e.id === p.edge)!
+          if (!seen.has(a.id) || hide.has(e.group)) return null
+          return (
+            <g key={p.node} stroke="#dd7017" fill="white" pointerEvents="none">
+              <line
+                x1={a.x}
+                y1={a.y}
+                x2={p.x}
+                y2={p.y}
+                strokeWidth={5 * width}
+                strokeDasharray={6 * width + ' ' + 5 * width}
+              />
+              <circle cx={p.x} cy={p.y} r={6 * width} strokeWidth={3 * width} />
+            </g>
+          )
+        })}
+      {!mini &&
+        !batch &&
         [...nodes.values()].map((n) => {
           if (!seen.has(n.id) && m.degree.has(n.id)) return null
           const on = sel?.kind === 'node' && sel.id === n.id
@@ -167,11 +234,15 @@ export function Overlay({
                 stroke={flag ? 'white' : on ? '#009c94' : '#354b61'}
                 strokeWidth={flag ? 4 : 3}
               />
+              {n.ignoreRepair && end && !flag && (
+                <rect x={-13} y={-13} width={26} height={26} fill="none" stroke="#5a7181" strokeWidth={2.5} />
+              )}
               <circle r={13} fill="transparent" />
             </g>
           )
         })}
       {!mini &&
+        !batch &&
         markers &&
         doc!.results[method].gaps.map((p, i) => {
           const a = nodes.get(p.a)!,
@@ -231,8 +302,26 @@ export function Inspector({ g, pick }: { g: Graph; pick: Pick }) {
                 onClick={() => update({ action: 'bridge', other: p.a === id ? p.b : p.a })}
               >
                 <LinkRegular />点 {(p.a === id ? p.b : p.a) + 1} と{p.corner ? '角を補い' : ''}接続
+                {p.createsCycle ? '（閉路）' : ''}
               </button>
             ))}
+          {get()
+            .doc!.results[get().method].taps.filter((p) => p.node === id)
+            .map((p) => (
+              <button
+                key={p.edge}
+                className="primary"
+                onClick={() => update({ action: 'extend', other: p.edge })}
+              >
+                <LinkRegular />
+                区間 {p.edge + 1} へＴ字に延長
+              </button>
+            ))}
+          {(n.ignoreRepair || (degree === 1 && !n.inlet && !n.outlet)) && (
+            <button onClick={() => update({ action: 'ignoreRepair' })}>
+              {n.ignoreRepair ? '補修候補に戻す' : '補修候補から除外'}
+            </button>
+          )}
           <label>
             管底高（m）
             <input
@@ -404,11 +493,102 @@ export function Inspector({ g, pick }: { g: Graph; pick: Pick }) {
     </aside>
   )
 }
+function BulkInspector({ g, ids, clear }: { g: Graph; ids: Set<number>; clear: () => void }) {
+  const m = useMemo(() => metrics(g), [g])
+  const selected = g.edges.filter((e) => ids.has(e.id))
+  const length = selected.reduce((sum, e) => {
+    const a = m.nodes.get(e.a)!,
+      b = m.nodes.get(e.b)!
+    return sum + Math.hypot(a.x - b.x, a.y - b.y) * g.scale
+  }, 0)
+  const apply = (mode: string, values: Record<string, unknown> = {}) => {
+    const count = mode === 'delete' ? ids.size : g.edges.length - ids.size
+    if (
+      (mode === 'delete' || mode === 'keep') &&
+      !confirm((mode === 'keep' ? '非表示を含めて選択外の' : '選択した') + count + ' 区間を削除しますか？')
+    )
+      return
+    void edit([{ action: 'batch', mode, ids: [...ids], ...values }], () => ({
+      selection: undefined,
+      tool: 'pointer',
+      hidden: [],
+      notice: '選択した ' + ids.size + ' 区間の操作を反映しました。',
+    }))
+  }
+  return (
+    <aside className="inspector pop">
+      <div className="row">
+        <b>一括編集　{ids.size} 区間</b>
+        <span className="grow" />
+        <Icon label="一括編集を閉じる" onClick={() => selectTool('pointer')}>
+          <DismissRegular />
+        </Icon>
+      </div>
+      <p>選択全長 {length.toFixed(2)} m</p>
+      <button onClick={clear}>選択を解除</button>
+      <form
+        className="bulk"
+        onSubmit={(ev) => {
+          ev.preventDefault()
+          const data = new FormData(ev.currentTarget)
+          const group = data.get('group') as string
+          const diameter = data.get('diameter') as string
+          const closed = data.get('closed')
+          if (!group && !diameter && !closed) {
+            set({ notice: '一括で変更する項目を指定してください。' })
+            return
+          }
+          apply(group === 'new' ? 'newGroup' : 'assign', {
+            group: group && group !== 'new' ? +group : undefined,
+            diameter: diameter ? +diameter : undefined,
+            closed: closed ? closed === 'closed' : undefined,
+          })
+        }}
+      >
+        <label>
+          ライン
+          <select name="group">
+            <option value="">変更なし</option>
+            <option value="new">新規にまとめる</option>
+            {g.groups.map((l) => (
+              <option value={l.id} key={l.id}>
+                {l.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          内径（mm）
+          <input name="diameter" type="number" min="1" max="20000" placeholder="変更なし" step="any" />
+        </label>
+        <label>
+          通水状態
+          <select name="closed">
+            <option value="">変更なし</option>
+            <option value="open">開通</option>
+            <option value="closed">閉塞</option>
+          </select>
+        </label>
+        <button className="primary wide">一括で適用</button>
+      </form>
+      <button onClick={() => apply('keep')} disabled={ids.size === g.edges.length}>
+        選択区間だけ残す
+      </button>
+      <button className="danger" onClick={() => apply('delete')}>
+        <DeleteRegular />
+        選択区間を削除
+      </button>
+    </aside>
+  )
+}
+
 const tools: [Tool, string, React.ReactNode][] = [
   ['pointer', '選択・移動 (V)', <CursorRegular />],
   ['hand', '図面を移動 (H)', <HandLeftRegular />],
+  ['box', '範囲で一括編集 (B)', <SelectAllOffRegular />],
   ['connect', '端点を接続 (C)', <LinkRegular />],
   ['draw', 'ラインを描く (D)', <DrawShapeRegular />],
+  ['follow', '原図をたどる (A)', <DrawImageRegular />],
   ['split', '区間に点を追加', <CutRegular />],
   ['trace', '最短経路をライン化', <BranchRegular />],
   ['inlet', '流入点を指定', <ArrowEnterRegular />],
@@ -417,8 +597,10 @@ const tools: [Tool, string, React.ReactNode][] = [
 ]
 const hints: Record<Tool, string> = {
   pointer: '',
+  box: 'ドラッグで区間を囲む・Shift で追加・クリックで個別切替',
   hand: 'ドラッグで図面を移動',
   connect: 'つなぐ 2 点を順に選択',
+  follow: '原図上の始点と終点をクリック・Shift で経由点を追加',
   trace: '2 点を選択し、最短経路を 1 ラインにまとめる',
   draw: 'クリックで線を描画・既存の点で接続・Esc で終了',
   split: '点を追加する区間をクリック',
@@ -428,6 +610,81 @@ const hints: Record<Tool, string> = {
   color: '図面上で抽出したい色をクリック',
   ruler: '実距離が分かる 2 点をクリック',
 }
+type Pair = [number, number]
+type Followed = {
+  points: Pair[]
+  blanks: { start: Pair; end: Pair; pixels: number }[]
+  length: number
+  unsupported: number
+  downsampled: boolean
+}
+function RoutePanel({ result, scale, clear }: { result: Followed; scale: number; clear: () => void }) {
+  const [snap, tolerance] = useState(4)
+  const [diameter, size] = useState(300)
+  return (
+    <form
+      className="route-panel pop"
+      onSubmit={(ev) => {
+        ev.preventDefault()
+        void edit([{ action: 'route', points: result.points, diameter, snap }], (g) => ({
+          tool: 'pointer',
+          selection: { kind: 'group', id: g.edges.at(-1)!.group },
+          notice: '原図の線を追加しました。交差点と接続先を確認してください。',
+        }))
+      }}
+    >
+      <div className="row">
+        <b>
+          追跡候補　{(result.length * scale).toFixed(2)} m ・ {result.points.length - 1} 区間
+        </b>
+        <span className="grow" />
+        <strong className={result.unsupported > 0 ? 'spill' : ''}>
+          空白 {result.unsupported.toFixed(1)} px
+        </strong>
+      </div>
+      <p>
+        {result.downsampled ? '縮小画像を使用。' : ''}
+        {result.unsupported > 0 ? '赤い箇所は原図の線を確認できません。' : ''}
+        両端だけを近くの点や区間に接続します。
+      </p>
+      <div className="row">
+        <label>
+          接続範囲{' '}
+          <input
+            type="number"
+            value={snap}
+            onChange={(ev) => tolerance(+ev.target.value)}
+            required
+            min={0}
+            max={30}
+          />{' '}
+          px
+        </label>
+        <label>
+          管径{' '}
+          <input
+            type="number"
+            value={diameter || ''}
+            onChange={(ev) => size(+ev.target.value)}
+            required
+            min={1}
+            max={20000}
+            step="any"
+          />{' '}
+          mm
+        </label>
+        <span className="grow" />
+        <button type="button" onClick={clear}>
+          選び直す
+        </button>
+        <button className="primary" type="submit">
+          経路を追加
+        </button>
+      </div>
+    </form>
+  )
+}
+
 export function Plan() {
   const { doc, method, selection, tool, opacity, mono, overlay, past, future, zoomTarget } = useApp()
   const g = doc!.results[method].graph
@@ -438,8 +695,29 @@ export function Plan() {
   const [moved, move] = useState<Vertex>(),
     [cursor, point] = useState<Point>(),
     [first, start] = useState<Point>()
+  const [anchors, mark] = useState<Pair[]>([])
+  const [proposal, preview] = useState<Followed>()
+  const clearRoute = () => {
+    mark([])
+    preview(undefined)
+    point(undefined)
+  }
   const [distance, measure] = useState(0)
-  const drag = useRef<{ p: Point; v: typeof view; n?: Vertex; region?: boolean; pan: boolean }>()
+  const [chosen, choose] = useState<Set<number>>(() => new Set())
+  const hidden = useApp((s) => s.hidden)
+  const active = useMemo(() => {
+    const hide = new Set(hidden)
+    return new Set(g.edges.filter((e) => !hide.has(e.group) && chosen.has(e.id)).map((e) => e.id))
+  }, [chosen, g, hidden])
+  const drag = useRef<{
+    p: Point
+    v: typeof view
+    n?: Vertex
+    region?: boolean
+    pan: boolean
+    edge?: number
+    append?: boolean
+  }>()
   const [W, H] = size,
     w = doc!.width,
     h = doc!.height
@@ -468,21 +746,25 @@ export function Plan() {
     return () => ro.disconnect()
   }, [])
   useEffect(() => {
+    reset()
+  }, [doc!.image])
+  useEffect(() => {
     if (zoomTarget) {
       const k = 3
-      viewTo({ k, x: (w / 2 - zoomTarget.x) * fit * k, y: (h / 2 - zoomTarget.y) * fit * k })
+      const el = svg.current!
+      const scale = Math.min((el.clientWidth - 80) / w, (el.clientHeight - 142) / h)
+      viewTo({ k, x: (w / 2 - zoomTarget.x) * scale * k, y: (h / 2 - zoomTarget.y) * scale * k })
       set({ zoomTarget: undefined })
     }
   }, [zoomTarget, fit, w, h])
   useEffect(() => {
     start(undefined)
+    clearRoute()
+    choose(new Set())
     point(undefined)
     move(undefined)
     drag.current = undefined
-  }, [tool])
-  useEffect(() => {
-    reset()
-  }, [doc!.image])
+  }, [tool, g])
   const selected = selection?.kind === 'node' ? g.nodes.find((n) => n.id === selection.id) : undefined
   const origin =
     first || ((tool === 'connect' || tool === 'trace' || tool === 'draw') && selected ? selected : undefined)
@@ -512,10 +794,35 @@ export function Plan() {
       return
     }
     if (p.x < tx || p.x > tx + w * s || p.y < ty || p.y > ty + h * s) return
-    if (tool === 'roi') {
+    if (tool === 'roi' || tool === 'box') {
       start(q)
       point(q)
-      drag.current = { p, v: view, pan: false, region: true }
+      drag.current = { p, v: view, pan: false, region: true, edge: e?.id, append: ev.shiftKey }
+      return
+    }
+    if (tool === 'follow') {
+      if (proposal) return
+      const at = n || q
+      const clicked: Pair = [at.x, at.y]
+      if (!anchors.length || (ev.shiftKey && anchors.length < 11)) {
+        if (anchors.length && Math.hypot(anchors.at(-1)![0] - at.x, anchors.at(-1)![1] - at.y) < 2) {
+          set({ notice: '直前の指定点から 2 px 以上離してください。' })
+          return
+        }
+        mark([...anchors, clicked])
+        point(undefined)
+        return
+      }
+      void task('原図の線を追跡中', async () => {
+        const form = new FormData()
+        form.set('file', get().file!)
+        form.set('settings', JSON.stringify(doc!.settings))
+        form.set('anchors', JSON.stringify([...anchors, clicked]))
+        const result = await (await api('follow', form)).json()
+        mark([...anchors, clicked])
+        preview(result)
+        point(undefined)
+      })
       return
     }
     if (tool === 'ruler') {
@@ -599,14 +906,46 @@ export function Plan() {
     const p = position(ev),
       q = local(p),
       d = drag.current
-    if (origin) point(q)
+    if (origin || (tool === 'follow' && anchors.length && !proposal)) point(q)
     if (!d) return
     const dx = p.x - d.p.x,
       dy = p.y - d.p.y
     if (d.pan) viewTo({ ...d.v, x: d.v.x + dx, y: d.v.y + dy })
     if (d.n && Math.hypot(dx, dy) > 3) move({ ...d.n, ...q })
   }
-  const onUp = () => {
+  const onUp = (ev: React.PointerEvent<SVGSVGElement>) => {
+    if (tool === 'box' && drag.current?.region && first) {
+      const end = local(position(ev)),
+        dragged = drag.current
+      const hide = new Set(hidden)
+      const list = new Set(active)
+      if (Math.hypot(first.x - end.x, first.y - end.y) * s <= 4) {
+        if (dragged.edge !== undefined) {
+          if (list.has(dragged.edge)) list.delete(dragged.edge)
+          else list.add(dragged.edge)
+        } else list.clear()
+      } else {
+        if (!dragged.append) list.clear()
+        const inside = new Set(
+          g.nodes
+            .filter(
+              (n) =>
+                n.x >= Math.min(first.x, end.x) &&
+                n.x <= Math.max(first.x, end.x) &&
+                n.y >= Math.min(first.y, end.y) &&
+                n.y <= Math.max(first.y, end.y),
+            )
+            .map((n) => n.id),
+        )
+        for (const e of g.edges) if (!hide.has(e.group) && inside.has(e.a) && inside.has(e.b)) list.add(e.id)
+        if (!list.size) set({ notice: '両端が枠内にある区間を選択します。' })
+      }
+      choose(list)
+      start(undefined)
+      point(undefined)
+      drag.current = undefined
+      return
+    }
     if (moved) void edit([{ action: 'move', id: moved.id, x: moved.x, y: moved.y }])
     if (drag.current?.region && first && cursor) {
       const roi = [
@@ -659,14 +998,60 @@ export function Plan() {
         onPointerUp={onUp}
         onPointerCancel={() => {
           drag.current = undefined
+          if (tool === 'box' || tool === 'roi') {
+            start(undefined)
+            point(undefined)
+          }
           move(undefined)
         }}
       >
         <g transform={`translate(${tx} ${ty}) scale(${s})`}>
-          <Overlay g={g} moved={moved} zoom={view.k} />
+          <Overlay g={g} moved={moved} zoom={view.k} batch={tool === 'box' ? active : undefined} />
+          {tool === 'follow' && anchors.length > 0 && (
+            <g pointerEvents="none" strokeLinejoin="round" strokeLinecap="round">
+              {proposal ? (
+                <>
+                  <polyline
+                    points={proposal.points.join(' ')}
+                    fill="none"
+                    stroke="#fff"
+                    strokeWidth={7 / s}
+                  />
+                  <polyline
+                    points={proposal.points.join(' ')}
+                    fill="none"
+                    stroke="#008b7d"
+                    strokeWidth={4 / s}
+                  />
+                  {proposal.blanks.map((gap, i) => (
+                    <line
+                      key={i}
+                      x1={gap.start[0]}
+                      y1={gap.start[1]}
+                      x2={gap.end[0]}
+                      y2={gap.end[1]}
+                      stroke="#dc283e"
+                      strokeWidth={5 / s}
+                    />
+                  ))}
+                </>
+              ) : (
+                <polyline
+                  points={anchors.join(' ') + (cursor ? ' ' + cursor.x + ',' + cursor.y : '')}
+                  fill="none"
+                  stroke="#007b72"
+                  strokeWidth={2 / s}
+                  strokeDasharray={5 / s}
+                />
+              )}
+              {anchors.map(([x, y], i) => (
+                <circle key={i} cx={x} cy={y} r={5 / s} fill="#007b72" stroke="white" strokeWidth={2 / s} />
+              ))}
+            </g>
+          )}
           {origin &&
             cursor &&
-            (tool === 'roi' ? (
+            (tool === 'roi' || tool === 'box' ? (
               <rect
                 x={Math.min(origin.x, cursor.x)}
                 y={Math.min(origin.y, cursor.y)}
@@ -692,18 +1077,20 @@ export function Plan() {
       </svg>
       {get().review && tool === 'pointer' && (
         <button className="hint" onClick={() => set({ review: undefined })}>
-          {get().review === 'cycles'
-            ? '閉路に含まれる区間'
-            : get().review === 'missing'
-              ? '未到達の区間'
-              : '手修正区間'}
+          {get().review === 'outlets'
+            ? '放流口に関する文字の位置'
+            : get().review === 'cycles'
+              ? '閉路に含まれる区間'
+              : get().review === 'missing'
+                ? '未到達の区間'
+                : '手修正区間'}
           を赤で表示中 <DismissRegular />
         </button>
       )}
       <div className="toolbar pop">
         {tools.map(([id, label, icon], i) => (
           <React.Fragment key={id}>
-            {[2, 6].includes(i) && <i />}
+            {[3, 8].includes(i) && <i />}
             <Icon label={label} onClick={() => selectTool(id)} active={id === tool}>
               {icon}
             </Icon>
@@ -717,10 +1104,19 @@ export function Plan() {
           <ArrowRedoRegular />
         </Icon>
       </div>
-      {tool !== 'pointer' && (
+      {tool === 'follow' && proposal && <RoutePanel result={proposal} scale={g.scale} clear={clearRoute} />}
+      {tool !== 'pointer' && !proposal && (
         <button className="hint" onClick={() => selectTool('pointer')}>
-          {selected && tool === 'connect' ? '接続先の点を選択' : hints[tool]} <DismissRegular />
+          {selected && tool === 'connect'
+            ? '接続先の点を選択'
+            : tool === 'follow' && anchors.length
+              ? '終点をクリック・Shift で経由点を追加 ・ 指定済み ' + anchors.length + ' 点'
+              : hints[tool]}{' '}
+          <DismissRegular />
         </button>
+      )}
+      {tool === 'box' && active.size > 0 && (
+        <BulkInspector g={g} ids={active} clear={() => choose(new Set())} />
       )}
       {selection && tool === 'pointer' && <Inspector g={g} pick={selection} />}
       <div className="scale">

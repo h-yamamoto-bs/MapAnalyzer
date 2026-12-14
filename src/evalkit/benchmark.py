@@ -11,6 +11,7 @@ from statistics import mean
 import cv2 as cv
 import numpy as np
 
+from mapanalyzer.network import Graph, Operation, adjacency, edit, open_components
 from mapanalyzer.vision import Settings, analyze
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +39,13 @@ def truth_graph(paths):
         v = sub(d, c)
         det = cross(u, v)
         if abs(det) < 1e-6:
+            # An overlapping collinear run ends at the boundary of the
+            # union, not in the middle of its neighbour.
+            if abs(cross(sub(c, a), u)) < 1e-6:
+                for line, s, t, ends in ((i, a, b, (c, d)), (j, c, d, (a, b))):
+                    for p in ends:
+                        if abs(dist(s, p) + dist(p, t) - dist(s, t)) < 1e-6:
+                            points[line].add(key(p))
             continue
         t = cross(sub(c, a), v) / det
         f = cross(sub(c, a), u) / det
@@ -115,12 +123,16 @@ def score(graph, truth, ref):
             matched[p] = parts.get(n)
     pairs = [(a, b) for a, b in combinations(ends, 2) if expected[a] == expected[b]]
     reached = sum(a in matched and b in matched and matched[a] == matched[b] for a, b in pairs)
+    separate = [(a, b) for a, b in combinations(ends, 2) if expected[a] != expected[b]]
+    mistaken = sum(a in matched and b in matched and matched[a] == matched[b] for a, b in separate)
     return {
         "precision": precision,
         "recall": r,
         "f1": f1(precision, r),
         "junction_f1": frac(2 * len(hit), len(forks) + len(target)),
         "reachable_pairs": frac(reached, len(pairs)),
+        "incorrect_pairs": mistaken,
+        "separate_pairs": len(separate),
         "parts": len(set(parts.values())),
         "reference_parts": len(set(expected.values())),
         "cycles": len(graph["edges"]) - len(adj) + len(set(parts.values())),
@@ -181,9 +193,7 @@ def variations():
                         for j in range(0, int(length), 35):
                             ends = [
                                 tuple(
-                                    np.rint(np.array(a) + (np.array(b) - a) * min(k / length, 1)).astype(
-                                        int
-                                    )
+                                    np.rint(np.array(a) + (np.array(b) - a) * min(k / length, 1)).astype(int)
                                 )
                                 for k in (j, j + 21)
                             ]
@@ -221,10 +231,42 @@ def cases():
 
     yield from validation_cases()
     yield from validation_cases(seed=6418301, count=60, prefix="final")
+    from evalkit.challenge import layouts
+
+    yield from layouts()
+    # Two prior review batches now used as development data.
+    yield from validation_cases(seed=23829739, count=60, prefix="review")
+    yield from layouts(seed=205333376, count=70, prefix="review2")
+
+    # Evaluation series generated after freezing the selection rules.
+    # The templates are shared with development drawings. Not field validation.
+    yield from validation_cases(seed=817733957, count=120, prefix="audit-a")
+    yield from layouts(seed=224466271, count=140, prefix="audit-b")
+    yield from independent_cases(seed=345710521, count=120, prefix="audit-c")
+
+
+def exercise_repairs(g, proposals):
+    # Offline stress test only. No reference labels or images are used here.
+    graph = Graph.model_validate(g)
+    seen = set()
+    accepted = 0
+    for pair in proposals:
+        a, b = pair["a"], pair["b"]
+        if {a, b} & seen:
+            continue
+        adj = adjacency(graph)
+        labels = open_components(adj)
+        if len(adj[a]) != 1 or len(adj[b]) != 1 or labels[a] == labels[b]:
+            continue
+        graph = edit(graph, [Operation(action="bridge", id=a, other=b)])
+        seen.update((a, b))
+        accepted += 1
+    return graph.model_dump(), accepted
 
 
 def main():
     rows = []
+    repairs = []
     for name, data, paths, settings in cases():
         result = analyze(data, settings)
         truth = np.zeros((result["height"], result["width"]), np.uint8)
@@ -233,6 +275,28 @@ def main():
         ref = truth_graph(paths)
         for k, v in result["results"].items():
             metrics = score(v["graph"], truth, ref)
+            if k == result["recommended"]:
+                changed, added = exercise_repairs(v["graph"], v["gaps"])
+                after = score(changed, truth, ref) if added else metrics
+                repairs.append(
+                    {
+                        "case": name,
+                        "method": k,
+                        "candidates": len(v["gaps"]),
+                        "added": added,
+                        "before_reach": round(metrics["reachable_pairs"], 5),
+                        "after_reach": round(after["reachable_pairs"], 5),
+                        "before_cycles": metrics["cycles"],
+                        "after_cycles": after["cycles"],
+                        "reference_cycles": metrics["reference_cycles"],
+                        "before_parts": metrics["parts"],
+                        "after_parts": after["parts"],
+                        "reference_parts": metrics["reference_parts"],
+                        "before_incorrect": metrics["incorrect_pairs"],
+                        "after_incorrect": after["incorrect_pairs"],
+                        "separate_pairs": metrics["separate_pairs"],
+                    }
+                )
             rows.append(
                 dict(
                     case=name,
@@ -240,8 +304,13 @@ def main():
                     initial=int(k == result["recommended"]),
                     **{k: round(v, 5) for k, v in metrics.items()},
                     gaps=len(v["gaps"]),
+                    taps=len(v["taps"]),
                 )
             )
+    with SCORES.with_name(SCORES.stem + "-repairs.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(repairs[0]), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(repairs)
     with SCORES.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()

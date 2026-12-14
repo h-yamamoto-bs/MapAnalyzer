@@ -102,6 +102,11 @@
       "title": "Invert",
       "type": "boolean"
     },
+    "denoise": {
+      "default": true,
+      "title": "Denoise",
+      "type": "boolean"
+    },
     "pdf_styles": {
       "items": {
         "type": "string"

@@ -15,7 +15,7 @@ python3 src/start.py web --port 8765 --no-open
 python3 examples/rest_client.py
 ```
 
-[標準ライブラリだけの実行例](../examples/rest_client.py)が同梱の断線図面を取得し、解析・接続・流入点と放流口の設定・SWMM計算まで実行します。作業フォルダの `map-example-output` に入力と時系列結果を保存します。既存フォルダを上書きしないため、再試行は別フォルダで行ってください。ポート変更時は例のクライアント側で `MAP_PORT` を指定します。
+[標準ライブラリだけの実行例](../examples/rest_client.py)が同梱の断線図面を取得し、解析・接続・修正前後の比較・流入点と放流口の設定・SWMM計算まで実行します。作業フォルダの `map-example-output` に差分・入力・報告書と時系列結果を保存します。既存フォルダを上書きしないため、再試行は別フォルダで行ってください。ポート変更時は例のクライアント側で `MAP_PORT` を指定します。
 
 ```sh
 curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
@@ -29,9 +29,12 @@ curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
 | メソッド | パス | 内容 |
 | --- | --- | --- |
 | GET | `/health` | 起動確認 |
-| GET | `/examples/{name}` | 同梱のサンプル8種のみ |
+| GET | `/examples/{name}` | 同梱のサンプル10種のみ |
 | GET | `/settings` | 解析設定のJSON Schema |
 | POST | `/analyze` | multipartのfileと任意のsettings（JSON文字列） |
+| POST | `/labels` | multipartのfileとsettingsで放流口の文字を端末内で検索 |
+| POST | `/follow` | file、settings、指定点anchorsで原図に沿った経路を提案 |
+| POST | `/compare` | 2つの配管網の中心線の重複長と差分区間を計算 |
 | POST | `/edit` | graph、operations、任意のgapLimitをJSONで送る |
 | POST | `/simulate` | graphと計算条件から時系列結果を得る |
 | POST | `/swmm` | 同じ入力からSWMMのINPテキストを得る |
@@ -42,7 +45,29 @@ curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
 
 [設定の詳細](settings.schema.json)。ページは1始まり、`roi` は描画後の画素座標で `[左,上,幅,高さ]`、`color` は `#RRGGBB` です。`gap` は画像を縦横に補完する設定です。0でも破線補完・直線検出では各方式による補完があり得ます。`pdf_styles` は最初の解析で返る `pdfStyles` のキーを配列にして渡します。
 
-結果の `image` はPNGデータURLです。`results[recommended].graph` が初期表示の配管網です。各方式はgraph、gaps、処理時間msを返します。`vector` は対象パスがあるPDFでのみ返します。極端に密な線などで特定手法を省いた場合はwarningsを参照します。`outletLabels` は座標のあるPDF文字の候補です。APIが放流口・流入点を勝手に確定することはありません。
+結果の `image` はPNGデータURLです。`results[recommended].graph` が初期表示の配管網です。各方式はgraph、gaps、taps、処理時間msを返します。`vector` は対象パスがあるPDFでのみ返します。極端に密な線などで特定手法を省いた場合はwarningsを参照します。`outletLabels` は座標のあるPDF文字の候補です。APIが放流口・流入点を勝手に確定することはありません。
+
+`denoise` は既定でtrueです。一部の画像系手法で微小な穴と短い突起を除去します。`pixel` と `vector` には適用しません。`grating` は側溝の帯状の網目を検出した場合に追加されます。`pdf_styles` を指定すると、その線種のPDFベクター抽出を優先します。
+
+## 画像の文字と経路
+
+`/labels` と `/follow` は `/analyze` と同じファイル形式です。元ファイルと、解析時に使ったsettingsをそのまま渡してください。座標は描画後のページの左上を原点とします。どちらの操作も配管網を変更しません。
+
+- `POST /labels` は `{engine,languages,labels,enhanced}` を返します。labelsは `{label,x,y}` の配列で、放流口に関係する語とその位置を含みます。設定のroi内を検索します。候補ゼロの場合はコントラストを補正して再試行し、enhancedがtrueになります。使用可能な文字認識環境がない場合は422です。
+- `POST /follow` は `anchors` にJSON文字列で2〜12個の `[x,y]` を渡します。指定点間の原図の濃さ・線幅・指定色を基に線をたどります。roiの外側も追跡でき、途中の指定点を通ります。返る `points` を確認したら `/edit` に `{"action":"route","points":[[1040,898],[1069,898]],"snap":4}` の形で渡します。
+- `length` は折れ線長、`unsupported` は付近に線が見えない長さです。単位はpxです。`blanks` は空白区間のうち長い順に最大500件の `{start,end,pixels}` です。画像縮小を使った場合は `downsampled=true` です。原図との一致度は配管である確率を示しません。
+
+```sh
+curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
+  -F 'file=@examples/break.pdf' -F 'anchors=[[1040,898],[1069,898]]' \
+  http://127.0.0.1:8765/api/v1/follow
+```
+
+## 図面間の比較
+
+`POST /compare` に `{"left": 配管網A, "right": 配管網B, "tolerance": 3}` をJSONで送ります。配管網は下のgraphと同じ構造です。2つの配管網を同じページの同じ画素座標に合わせておきます。`tolerance` は0.1〜30 px、既定3 pxです。
+
+両方向を別々に測ります。各側の `total` は区間の総延長、`matched` は他方のいずれかの線分から許容距離内にある長さです。丸い端を含む線分周りの領域でクリップし、複数の領域の重なりは1回数えます。`runs` は範囲外の区間を長い順に最大2,000件の `{edge,x,y,to_x,to_y,length}` で示し、残り件数は `omitted` です。すべてpx単位です。交差点の接続関係・閉塞・管径・色は比較しません。
 
 ## 編集
 
@@ -61,13 +86,18 @@ IDは表示上の番号から1を引いた整数です。削除後は連番と�
 }
 ```
 
-1回最大100操作です。処理結果は `{graph,gaps}` で返ります。空のoperationsで妥当性確認と断線候補の再計算ができます。gapLimitは候補の直線距離の上限で1〜500 pxです。候補は最大200件。表示するだけで自動接続はしません。
+1回最大100操作です。処理結果は `{graph,gaps,taps}` で返ります。空のoperationsで妥当性確認と断線候補の再計算ができます。gapLimitは候補の直線距離の上限で1〜500 pxです。gapsは向き合う端点、tapsは管の途中へ延長できる端点です。各最大200件です。createsCycleがtrueなら開通中の別経路があります。表示するだけで自動接続はしません。
 
 | action | 主な追加項目と動作 |
 | --- | --- |
 | new / move | x,y。moveはidで対象点を指定 |
 | connect | 起点id、終点otherまたは新しい点のx,y、任意のgroup。otherが−1なら直前に作った最大IDの点 |
 | split | 区間idとx,y。区間へ垂直に投影して分割 |
+| ignoreRepair | 点idについて断線とＴ字延長の候補からの除外を切り替える。明示的な手動接続は可能 |
+| extend | 端点idから区間otherをＴ字に分割して延長し、元の両側の管径と所属を維持 |
+| insert | x,yからto_x,to_yまでを追加。両端をsnap以内の点や区間に接続。任意のgroup、diameter、closed |
+| route | pointsに2〜512点の折れ線。両端をsnap以内で接続。中間点は新規。任意のgroup、diameter |
+| batch | idsに区間IDの配列。modeのassignでgroup・diameter・closedを変更。newGroupで別ラインにまとめる。deleteで削除、keepで指定区間だけ残す |
 | bridge | 端点id,other。角の延長交点が得られれば補い、両側を同じラインにまとめる |
 | merge / cross | id,otherの点を統合、またはidの四方向交点を分離 |
 | trace / isolate | 2点id,otherの最短開通経路を別ラインに変更、または点idと同じ構造上の網だけを残す |
@@ -78,10 +108,15 @@ IDは表示上の番号から1を引いた整数です。削除後は連番と�
 | scale | scaleにm/pxを指定 |
 | delete / deleteNode / eraseGroup | 区間、点と接続区間、ライン全体をidで削除 |
 
+insertとrouteのsnapは0〜30 px、APIの既定3 pxです。点との接続を優先し、同じ距離に候補が複数あればエラーにします。経路の中間の交差は自動では結びません。
+
 ## シミュレーション
 
-編集結果のgraphを `{"graph": …, "rate":12, "supply":180, "duration":600, "slope":0.5, "roughness":0.013, "depth":2, "surface":2}` に入れて送ります。単位は順にL/s、秒、秒、%、Manningのn、m、m²です。前提は[操作ガイド](GUIDE.md)に記載しています。
+編集結果のgraphを `{"graph": …, "rate":12, "supply":180, "duration":600, "slope":0.5, "roughness":0.013, "depth":2, "surface":2, "routingStep":0.25}` に入れて送ります。単位は順にL/s、秒、秒、%、Manningのn、m、m²、秒です。最大計算刻みroutingStepは0.05〜1秒です。前提は[操作ガイド](GUIDE.md)に記載しています。
 
 - framesのtは経過秒。flowsはL/s、depthsはm。いずれもlinksと同じ並びです。linksの各要素は `[区間ID,基準始点ID,基準終点ID]` で、負の流量は逆向きです。conduitIdsは対応するSWMM管IDです。描画上の分割点を統合した区間では値を共有します。
 - dischargeはoutlets順の各放流口への流入量L/s、floodは溢水量合計L/sです。errorはSWMMの連続性誤差（%）。excludedは対象外の点数、assumedは仮定した管底高の点数です。
+- フレームごとのnodeDepthsはjunctions順の節点水深m、floodByNodeは溢水中の節点IDからL/sへの対応です。JSONオブジェクトのIDは文字列です。
+- balanceは初期貯留initialM3、流入inflowM3、放流outflowM3、溢水floodM3、その他の損失otherLossM3、最終貯留finalM3、収支差residualM3（いずれもm³）と、初期貯留＋流入に対する差の割合relativePercent（%、分母が0ならnull）を返します。
+- outfallPeaksはoutlets順の個別ピークL/s、nodeStatsは節点ごとのid、maxDepth（m）、maxFlood（L/s）、floodM3（m³）、nonConverged（未収束の回数）です。内部計算での最大値は記録フレームから求めた最大値と異なる場合があります。reportはSWMM計算報告書、localErrorsは報告書に記載された主な節点の誤差（%）です。
 - 計算は60〜7,200秒、最大1,500区間かつ区間数×計算秒数が150万以下、実行上限は50秒です。自動生成したINPだけを子プロセスに渡します。任意の外部INPは受け付けません。

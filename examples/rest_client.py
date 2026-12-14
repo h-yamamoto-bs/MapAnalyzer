@@ -15,9 +15,7 @@ HEADERS = {"Authorization": "Bearer " + os.environ["MAPANALYZER_TOKEN"]}
 def call(path, body=None, content_type="application/json"):
     if isinstance(body, dict):
         body = json.dumps(body).encode()
-    req = Request(
-        ROOT + path, data=body, headers={**HEADERS, "Content-Type": content_type}
-    )
+    req = Request(ROOT + path, data=body, headers={**HEADERS, "Content-Type": content_type})
     with urlopen(req, timeout=90) as response:
         return response.read()
 
@@ -36,9 +34,7 @@ def main():
             '{"page":1,"resolution":1800}' + f"\r\n--{boundary}--\r\n"
         ).encode()
     )
-    analysis = json.loads(
-        call("analyze", payload, "multipart/form-data; boundary=" + boundary)
-    )
+    analysis = json.loads(call("analyze", payload, "multipart/form-data; boundary=" + boundary))
     result = analysis["results"]["vector"]
     g = result["graph"]
     (gap,) = result["gaps"]
@@ -55,18 +51,21 @@ def main():
     }
     fixed = json.loads(call("edit", request))
     assert not fixed["gaps"]
+    comparison = json.loads(call("compare", {"left": g, "right": fixed["graph"], "tolerance": 3}))
+    assert comparison["right"]["runs"] and not comparison["left"]["runs"]
     scenario = {"graph": fixed["graph"], "rate": 12, "supply": 180, "duration": 600}
     result = json.loads(call("simulate", scenario))
     peak = max(sum(f["discharge"]) for f in result["frames"])
     print(
-        f"SWMM {result['engine']} / peak {peak:.3f} L/s / balance error {result['error']:.4f}%"
+        f"SWMM {result['engine']} / peak {peak:.3f} L/s / SWMM error {result['error']:.4f}% "
+        f"/ storage budget residual {1000 * result['balance']['residualM3']:.2f} L"
     )
     dest = Path("map-example-output")
     dest.mkdir(exist_ok=False)
+    (dest / "changes.json").write_text(json.dumps(comparison, indent=2), encoding="utf-8")
+    (dest / "network.rpt").write_text(result["report"], encoding="utf-8")
     (dest / "network.inp").write_bytes(call("swmm", scenario))
-    (dest / "simulation.json").write_text(
-        json.dumps(result, indent=2), encoding="utf-8"
-    )
+    (dest / "simulation.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

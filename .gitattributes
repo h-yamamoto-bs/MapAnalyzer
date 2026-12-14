@@ -6,4 +6,4 @@
 *.jpg binary
 src/mapanalyzer/web/assets/* -diff -text linguist-generated=true
 src/ui/package-lock.json linguist-generated=true
-docs/accuracy.csv text eol=lf
+docs/accuracy*.csv text eol=lf

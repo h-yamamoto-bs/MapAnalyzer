@@ -13,8 +13,11 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import Field, ValidationError
 from pypdfium2 import PdfiumError
 
+from .compare import Comparison, Differences, compare
+from .follow import Followed, anchors_type, follow
 from .hydraulic import Scenario, prepare, simulate
-from .network import Graph, Operation, Record, edit, gaps
+from .network import Graph, Operation, Record, edit, gaps, taps
+from .ocr import TextSearch, search
 from .schemas import Analysis, Simulation, Updated
 from .vision import Settings, analyze
 
@@ -38,7 +41,7 @@ def create_app(token: str, save=None):
         if not creds or not secrets.compare_digest(creds.credentials.encode(), token.encode()):
             raise HTTPException(401, "起動時のトークンを確認してください")
 
-    app = FastAPI(title="MapAnalyzer REST API", version="1.0.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title="MapAnalyzer REST API", version="1.1.0", docs_url=None, redoc_url=None)
 
     @app.middleware("http")
     async def protect(request, call_next):
@@ -93,6 +96,8 @@ def create_app(token: str, save=None):
             "color.pdf",
             "scan.jpg",
             "dashed.pdf",
+            "grated.pdf",
+            "grated.png",
             "west.png",
             "book.pdf",
         ],
@@ -111,12 +116,30 @@ def create_app(token: str, save=None):
     @app.post("/api/v1/analyze", dependencies=deps, response_model=Analysis)
     def parse(file: Annotated[UploadFile, File()], settings: Annotated[str, Form()] = "{}"):
         """Multipart file plus a JSON string matching GET /api/v1/settings."""
+        return with_drawing(file, settings, analyze)
+
+    @app.post("/api/v1/labels", dependencies=deps, response_model=TextSearch)
+    def labels(file: Annotated[UploadFile, File()], settings: Annotated[str, Form()] = "{}"):
+        """Find discharge annotations locally, without changing graph roles."""
+        return with_drawing(file, settings, search)
+
+    @app.post("/api/v1/follow", dependencies=deps, response_model=Followed)
+    def follow_plan(
+        file: Annotated[UploadFile, File()],
+        anchors: Annotated[str, Form()],
+        settings: Annotated[str, Form()] = "{}",
+    ):
+        """Preview centerline between 2–12 anchors. Use a JSON array of [x, y] pairs in analysis pixels."""
+        points = anchors_type.validate_json(anchors)
+        return with_drawing(file, settings, lambda data, s: follow(data, s, points))
+
+    def with_drawing(file, settings, process):
         opts = Settings.model_validate_json(settings)
         if file.size and file.size > 64 * 1024 * 1024:
             raise HTTPException(413, "図面は 64 MiB までです")
         try:
             with limit:
-                return analyze(file.file.read(), opts)
+                return process(file.file.read(), opts)
         except (
             PdfiumError,
             UnidentifiedImageError,
@@ -127,6 +150,11 @@ def create_app(token: str, save=None):
         ) as e:
             raise HTTPException(422, "図面を読めません。形式・破損・暗号化を確認してください") from e
 
+    @app.post("/api/v1/compare", dependencies=deps, response_model=Differences)
+    def compare_plans(data: Comparison):
+        """Bidirectional centerline overlap and unmatched intervals in pixels."""
+        return compare(data)
+
     @app.post("/api/v1/edit", dependencies=deps, response_model=Updated)
     def change(change: Change):
         """Apply operations atomically. An empty list validates a graph and finds gaps."""
@@ -134,7 +162,7 @@ def create_app(token: str, save=None):
             g = edit(change.graph, change.operations)
         except (KeyError, TypeError, ZeroDivisionError) as e:
             raise HTTPException(422, "対象 ID またはパラメータを確認してください") from e
-        return {"graph": g, "gaps": gaps(g, change.gapLimit)}
+        return {"graph": g, "gaps": gaps(g, change.gapLimit), "taps": taps(g, change.gapLimit)}
 
     @app.post("/api/v1/simulate", dependencies=deps, response_model=Simulation)
     def run(scenario: Scenario):

@@ -20,11 +20,21 @@ class Gap(BaseModel):
     b: int
     pixels: float
     corner: XY | None = None
+    createsCycle: bool
+    bend: bool = False
+
+
+class Tap(XY):
+    createsCycle: bool
+    node: int
+    edge: int
+    pixels: float
 
 
 class Updated(BaseModel):
     graph: Graph
     gaps: list[Gap]
+    taps: list[Tap]
 
 
 class Detection(Updated):
@@ -51,10 +61,36 @@ class Frame(BaseModel):
     depths: list[float]
     discharge: list[float]
     flood: float
+    floodByNode: dict[int, float]
+    nodeDepths: list[float]
+
+
+class Balance(BaseModel):
+    initialM3: float
+    inflowM3: float
+    outflowM3: float
+    floodM3: float
+    otherLossM3: float
+    finalM3: float
+    residualM3: float
+    relativePercent: float | None
+
+
+class NodeStats(BaseModel):
+    id: int
+    maxDepth: float
+    maxFlood: float
+    floodM3: float
+    nonConverged: int
 
 
 class Simulation(BaseModel):
+    balance: Balance
+    nodeStats: list[NodeStats]
+    outfallPeaks: list[float]
+    localErrors: dict[int, float]
     engine: str
+    report: str
     frames: list[Frame]
     error: float
     warnings: list[str]

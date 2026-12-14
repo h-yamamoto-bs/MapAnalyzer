@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import {
   ArrowUploadRegular,
   DocumentPdfRegular,
@@ -14,6 +14,7 @@ import {
 } from '@fluentui/react-icons'
 import {
   get,
+  api,
   useApp,
   set,
   examples,
@@ -26,6 +27,7 @@ import {
   download,
   task,
   settings,
+  methods,
   Settings,
 } from './core'
 import { Icon } from './Plan'
@@ -65,7 +67,10 @@ export function Open() {
   )
 }
 function SettingsForm() {
-  const { doc, draft, file } = useApp()
+  const { doc, draft, file, method } = useApp()
+  const [retain, setRetain] = useState(
+    doc!.results.previous?.edited && !current().edited ? 'previous' : method,
+  )
   const patch = (v: Partial<Settings>) => set({ draft: { ...draft, ...v } })
   const fields: [keyof Settings, string, number, number, number][] = [
     ['threshold', '暗さのしきい値', 1, 254, 1],
@@ -78,7 +83,7 @@ function SettingsForm() {
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        void load(file!, draft, true)
+        void load(file!, draft, true, retain)
       }}
     >
       <label>
@@ -143,6 +148,10 @@ function SettingsForm() {
         </label>
       ))}
       <label>
+        微小な白抜け・突起を補正
+        <input type="checkbox" checked={draft.denoise} onChange={() => patch({ denoise: !draft.denoise })} />
+      </label>
+      <label>
         黒地の白線を抽出
         <input type="checkbox" checked={draft.invert} onChange={() => patch({ invert: !draft.invert })} />
       </label>
@@ -201,8 +210,25 @@ function SettingsForm() {
           </button>
         </label>
       )}
+      {draft.page === doc!.settings.page && (
+        <label>
+          再解析後も残す図面
+          <select value={retain} onChange={(ev) => setRetain(ev.target.value)}>
+            <option value="">残さない</option>
+            {Object.keys(doc!.results).map((k) => (
+              <option value={k} key={k}>
+                {methods[k][0]}
+                {doc!.results[k].edited ? '（編集済）' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <p>
-        暗さのしきい値を上げると薄い線も含みます。隙間補完は別々の管をつなぐ場合があります。再解析すると各手法の編集内容はリセットされます。
+        暗さのしきい値を上げると薄い線も含みます。隙間補完は別の管をつなぐ場合があります。
+        {draft.page === doc!.settings.page && retain
+          ? '選んだ結果は「前回の図面」として比較・編集できます。ほかの手法は再解析で置き換わります。'
+          : '再解析で各手法の編集内容がリセットされます。'}
       </p>
       <div className="actions">
         <button type="button" onClick={() => patch(settings)}>
@@ -215,7 +241,7 @@ function SettingsForm() {
 }
 function Issues() {
   const { doc } = useApp(),
-    { graph: g, gaps } = current(),
+    { graph: g, gaps, taps } = current(),
     m = metrics(g)
   const focus = (id: number) =>
     set({
@@ -234,23 +260,83 @@ function Issues() {
       Math.min(a.x, a.y, doc!.width - a.x, doc!.height - a.y) -
       Math.min(b.x, b.y, doc!.width - b.x, doc!.height - b.y),
   )
-  const candidates = doc!.outletLabels.map((l) => {
+  const [message, report] = useState('')
+  const recognize = () =>
+    task('放流口の文字を端末内で検索中', async () => {
+      const fd = new FormData()
+      fd.set('file', get().file!)
+      fd.set('settings', JSON.stringify(doc!.settings))
+      const result: {
+        labels: { x: number; y: number; label: string }[]
+        engine: string
+        languages: string[]
+        enhanced: boolean
+      } = await (await api('labels', fd)).json()
+      const labels = doc!.outletLabels.slice()
+      for (const label of result.labels) {
+        if (!labels.some((n) => Math.hypot(n.x - label.x, n.y - label.y) < 18))
+          labels.push({ ...label, source: result.engine })
+      }
+      if (labels.length > doc!.outletLabels.length)
+        set({ doc: { ...doc!, outletLabels: labels }, dirty: true })
+      report(
+        result.engine +
+          '（' +
+          result.languages.join('、') +
+          '）' +
+          (result.enhanced ? ' 画像補正済み' : '') +
+          '　検出 ' +
+          result.labels.length +
+          ' 件' +
+          (result.labels.length ? '' : '。端点を手動で確認してください。'),
+      )
+    })
+  const open = new Set(g.edges.filter((e) => !e.closed).flatMap((e) => [e.a, e.b]))
+  const candidates = doc!.outletLabels.map((l, index) => {
     const distance = (n: { x: number; y: number }) => Math.hypot(l.x - n.x, l.y - n.y)
-    const n = ends.reduce<(typeof ends)[number] | undefined>(
-      (a, b) => (!a || distance(b) < distance(a) ? b : a),
-      undefined,
-    )
-    if (!n || distance(n) > Math.max(doc!.width, doc!.height) * 0.1 || n.outlet) return null
+    const n = ends
+      .filter((e) => open.has(e.id) && !e.inlet)
+      .reduce<(typeof ends)[number] | undefined>(
+        (a, b) => (!a || distance(b) < distance(a) ? b : a),
+        undefined,
+      )
+    const near = n && distance(n) <= Math.max(doc!.width, doc!.height) * 0.1 ? n : undefined
     return (
-      <div className="row issue" key={l.x + ',' + l.y}>
-        <b>{l.label} 付近</b>
-        <span>点 {n.id + 1}</span>
+      <div className="row issue outlet-candidate" key={index}>
+        <div>
+          <b>{l.label}</b> <small>{l.source || 'PDF'}</small>
+        </div>
+        <span>
+          {near ? '点 ' + (near.id + 1) + ' ・ ' + Math.round(distance(near)) + ' px' : '近い端点なし'}
+        </span>
         <span className="grow" />
-        <button onClick={() => focus(n.id)}>確認</button>
-        <button onClick={() => edit([{ action: 'outlet', id: n.id }])}>放流口に指定</button>
+        <button
+          onClick={() =>
+            set({
+              selection: near ? { kind: 'node', id: near.id } : undefined,
+              zoomTarget: { x: l.x, y: l.y },
+              mode: 'plan',
+              tool: 'pointer',
+              dialog: '',
+              review: 'outlets',
+              markers: true,
+              overlay: true,
+              hidden: [],
+            })
+          }
+        >
+          文字の位置へ
+        </button>
+        {near &&
+          (near.outlet ? (
+            <b>指定済み</b>
+          ) : (
+            <button onClick={() => edit([{ action: 'outlet', id: near.id }])}>放流口に指定</button>
+          ))}
       </div>
     )
   })
+  const ignored = g.nodes.filter((n) => n.ignoreRepair)
   const cross = g.nodes.filter((n) => m.degree.get(n.id) === 4)
   return (
     <>
@@ -288,7 +374,7 @@ function Issues() {
       <h3>断線候補 ・ {gaps.length} 件</h3>
       <p>
         45 px
-        以内の直線・曲がり角を提案します。接続すると両側を同じラインにまとめます。別系統でないことを確認してください。
+        以内の端点を提案します。接続すると両側を同じラインにまとめます。「閉路追加」は既に別の経路がある候補です。別系統の誤接続に注意してください。
       </p>
       {gaps.map((p) => (
         <div key={p.a + '-' + p.b} className="issue row">
@@ -296,9 +382,10 @@ function Issues() {
             点 {p.a + 1} ↔ {p.b + 1}
           </b>
           <span>
-            {p.corner ? '曲がり角' : '直線'} {p.pixels} px
+            {p.corner ? '曲がり角' : p.bend ? '屈曲付近' : '直線'} {p.pixels} px
           </span>
           <span className="grow" />
+          <small>{p.createsCycle ? '閉路追加' : '網を連結'}</small>
           <button onClick={() => focus(p.a)}>
             <TargetRegular />
             確認
@@ -309,7 +396,46 @@ function Issues() {
           </button>
         </div>
       ))}
+      <h3>Ｔ字に延長できる端点 ・ {taps.length} 件</h3>
+      {taps.length > 0 && (
+        <p>端点から 45 px 以内で、延長線が管の途中に交わる候補です。太さとラインの区別を保って接続します。</p>
+      )}
+      {taps.map((p) => (
+        <div className="issue row" key={p.node}>
+          <b>
+            点 {p.node + 1} → 区間 {p.edge + 1}
+          </b>
+          <span>{p.pixels} px</span>
+          <span className="grow" />
+          <small>{p.createsCycle ? '閉路追加' : '網を連結'}</small>
+          <button onClick={() => focus(p.node)}>
+            <TargetRegular />
+            位置を確認
+          </button>
+          <button className="primary" onClick={() => edit([{ action: 'extend', id: p.node, other: p.edge }])}>
+            <LinkRegular />
+            延長
+          </button>
+        </div>
+      ))}
+      {ignored.length > 0 && (
+        <>
+          <h3>補修候補から除外した点 ・ {ignored.length} 件</h3>
+          <div className="chips">
+            {ignored.map((n) => (
+              <button key={n.id} onClick={() => focus(n.id)}>
+                点 {n.id + 1}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
       <h3>放流口 ・ {m.outlets.length} 点</h3>
+      <button className="wide" onClick={recognize}>
+        画像の文字から放流口を探す
+      </button>
+      <p>端末内で文字を読み取ります。文字の近くにある端点は候補です。原図と照合してから指定してください。</p>
+      {message && <p role="status">{message}</p>}
       {candidates}
       <p>
         {m.outlets.length
@@ -466,7 +592,7 @@ function Help() {
       </p>
       <h3>2　配管網を修正する</h3>
       <p>
-        V で選択、H で移動、C で 2 点を接続、D で作図します。Esc
+        V で選択、H で移動、C で 2 点を接続、D で作図、A で原図の線を追跡、B で一括編集します。Esc
         で終了します。点はドラッグで移動、線は選択後に Delete で削除できます。元に戻すには Ctrl / ⌘ +
         Z。手法を切り替えると編集履歴はリセットされ、各結果は保持されます。
       </p>
@@ -478,6 +604,9 @@ function Help() {
         定規で既知の 2
         点間の実距離を設定し、流入点と末端の放流口を指定します。区間の内径と点の管底高を確認してください。初期値は
         0.1 m/px、内径 300 mm です。仮定を含む試算です。実施設の設計判断には実測と校正が必要です。
+      </p>
+      <p>
+        「接続チェック」で断線候補やＴ字延長を確認し、必要に応じて画像の文字から放流口の候補を探します。別系統の端点は選択後に「補修候補から除外」で外せます。3D画面の「計算診断」で体積収支や節点ごとの結果を確認できます。
       </p>
       <h3>4　保存する</h3>
       <p>

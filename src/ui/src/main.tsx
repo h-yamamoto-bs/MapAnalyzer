@@ -112,6 +112,7 @@ function Sidebar({ collapse }: { collapse: () => void }) {
   const r = doc!.results[method],
     g = r.graph,
     m = useMemo(() => metrics(g), [g])
+  const suspects = r.taps.length + r.gaps.length
   const list = g.groups.filter((l) => l.name.toLowerCase().includes(q.toLowerCase()))
   return (
     <aside className="sidebar">
@@ -154,13 +155,13 @@ function Sidebar({ collapse }: { collapse: () => void }) {
             ))}
         </select>
         <button
-          className={'check ' + (r.gaps.length || m.missing.length ? 'warn' : '')}
+          className={'check ' + (suspects || m.missing.length ? 'warn' : '')}
           onClick={() => set({ dialog: 'issues' })}
         >
-          {r.gaps.length || m.missing.length ? <WarningFilled /> : <CheckmarkCircleFilled />}接続チェック
+          {suspects || m.missing.length ? <WarningFilled /> : <CheckmarkCircleFilled />}接続チェック
           <span className="grow" />
-          {r.gaps.length
-            ? '断線候補 ' + r.gaps.length
+          {suspects
+            ? '断線候補 ' + suspects
             : m.outlets.length
               ? '未到達 ' + m.missing.length
               : '放流口を設定'}
@@ -329,8 +330,10 @@ function App() {
       if (e.ctrlKey || e.metaKey || e.altKey) return
       const key = e.key.toLowerCase()
       if (key === 'delete' || key === 'backspace') removeSelected()
-      if (key === 'v' || key === 'h' || key === 'c' || key === 'd')
-        selectTool(({ v: 'pointer', h: 'hand', c: 'connect', d: 'draw' } as const)[key])
+      if (key === 'v' || key === 'h' || key === 'c' || key === 'd' || key === 'b' || key === 'a')
+        selectTool(
+          ({ v: 'pointer', h: 'hand', c: 'connect', d: 'draw', b: 'box', a: 'follow' } as const)[key],
+        )
     }
     const close = (e: BeforeUnloadEvent) => {
       if (get().dirty) {

@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react'
 import { ArrowRightRegular, CheckmarkCircleFilled, SettingsRegular } from '@fluentui/react-icons'
-import { changeMethod, get, methods, metrics, set, useApp } from './core'
+import { api, importSpan, Coverage, task, changeMethod, get, methods, metrics, set, useApp } from './core'
 import { Overlay } from './Plan'
 export function Compare() {
   const { doc, method, mono } = useApp()
@@ -42,7 +42,7 @@ export function Compare() {
                   )}
                   {r.edited && <span className="tag">編集済</span>}
                   <span className="grow" />
-                  <small>{r.ms} ms</small>
+                  <small>{k === 'previous' ? '再解析前' : r.ms + ' ms'}</small>
                 </div>
                 <p>{desc}</p>
                 <button className="preview" onClick={() => changeMethod(k)} aria-label={name + 'を表示'}>
@@ -62,7 +62,7 @@ export function Compare() {
                     ['区間', r.graph.edges.length],
                     ['独立した網', m.parts],
                     ['分岐・交点', m.forks.length],
-                    ['断線候補', r.gaps.length],
+                    ['断線候補', r.gaps.length + r.taps.length],
                   ].map(([label, val]) => (
                     <div key={label}>
                       <small>{label}</small>
@@ -89,6 +89,29 @@ function Pair({ close }: { close: () => void }) {
   const keys = Object.keys(doc!.results)
   const [left, pickL] = useState(method),
     [right, pickR] = useState(keys.find((k) => k !== method && doc!.results[k].graph.edges.length) || 'raw')
+  const [tol, setTol] = useState(3)
+  const [diff, showDiff] = useState<{ left: Coverage; right: Coverage }>()
+  const [chosen, choose] = useState<{ side: 'left' | 'right'; index: number }>()
+  const select = (side: 'left' | 'right', index: number) => {
+    const span = diff?.[side].runs[index]
+    if (!span) return
+    choose({ side, index })
+    move({ x: (span.x + span.to_x) / 2, y: (span.y + span.to_y) / 2 })
+    scale(Math.min(12, Math.max(1, (0.5 * Math.min(w, h)) / span.length)))
+  }
+  const clear = () => {
+    showDiff(undefined)
+    choose(undefined)
+  }
+  const compare = () =>
+    task('両図面の中心線を比較中', async () => {
+      const result = await api('compare', {
+        left: doc!.results[left].graph,
+        right: doc!.results[right].graph,
+        tolerance: tol,
+      })
+      showDiff(await result.json())
+    })
   const w = doc!.width,
     h = doc!.height
   const [k, scale] = useState(1),
@@ -104,13 +127,22 @@ function Pair({ close }: { close: () => void }) {
     new DOMPoint(ev.clientX, ev.clientY).matrixTransform(ev.currentTarget.getScreenCTM()!.inverse())
   function pane(key: string, pick: (s: string) => void) {
     const r = doc!.results[key]
+    const side = pick === pickL ? 'left' : 'right'
+    const comparison = diff?.[side]
+    const target = side === 'left' ? right : left
+    const idx = chosen?.side === side ? chosen.index : -1
+    const span = comparison?.runs[idx]
+    const len = comparison?.runs.length || 0
     return (
       <div className="pair-pane">
         <div className="row">
           <select
             aria-label={pick === pickL ? '左の手法' : '右の手法'}
             value={key}
-            onChange={(ev) => pick(ev.target.value)}
+            onChange={(ev) => {
+              clear()
+              pick(ev.target.value)
+            }}
           >
             <option value="raw">原図のみ</option>
             {keys.map((k) => (
@@ -123,15 +155,68 @@ function Pair({ close }: { close: () => void }) {
           {r && (
             <>
               <small>
-                {r.graph.edges.length} 区間 ・ 断線候補 {r.gaps.length}
+                {r.graph.edges.length} 区間 ・ 断線候補 {r.gaps.length + r.taps.length}
               </small>
               <button onClick={() => changeMethod(key)}>平面図で編集</button>
             </>
           )}
         </div>
+        {comparison && (
+          <div className="diff-bar">
+            <div className="row">
+              <b>
+                重複{' '}
+                {comparison.total ? ((100 * comparison.matched) / comparison.total).toFixed(1) + '%' : '―'}
+              </b>
+              <span>差分 {len + comparison.omitted} か所</span>
+              <span className="grow" />
+              {len > 0 && (
+                <>
+                  <button
+                    aria-label={side === 'left' ? '左の前の差分' : '右の前の差分'}
+                    onClick={() => select(side, idx > 0 ? idx - 1 : len - 1)}
+                  >
+                    ‹
+                  </button>
+                  <span>
+                    {idx >= 0 ? idx + 1 : '―'} / {len}
+                  </span>
+                  <button
+                    aria-label={side === 'left' ? '左の次の差分' : '右の次の差分'}
+                    onClick={() => select(side, (idx + 1) % len)}
+                  >
+                    ›
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="row">
+              {span ? (
+                <>
+                  <span>
+                    区間 {span.edge + 1} の {span.length.toFixed(1)} px
+                  </span>
+                  <span className="grow" />
+                  <button className="primary" onClick={() => importSpan(key, target, span, tol)}>
+                    {side === 'left' ? '右' : '左'}の図面に追加
+                  </button>
+                </>
+              ) : (
+                <span>
+                  {len ? 'オレンジの差分を選択すると反対側に追加できます' : 'この側だけにある線はありません'}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
         <svg
           viewBox={`${pos.x - w / (2 * k)} ${pos.y - h / (2 * k)} ${w / k} ${h / k}`}
           onPointerDown={(ev) => {
+            const run = (ev.target as Element).getAttribute('data-span')
+            if (run !== null) {
+              select(side, +run)
+              return
+            }
             ev.currentTarget.setPointerCapture(ev.pointerId)
             drag.current = { x: ev.clientX, y: ev.clientY, cx: pos.x, cy: pos.y }
           }}
@@ -165,9 +250,46 @@ function Pair({ close }: { close: () => void }) {
             opacity={r ? 0.7 : 1}
             style={{ filter: mono && r ? 'grayscale(1)' : '' }}
           />
-          {r && <Overlay g={r.graph} mini zoom={k} />}
+          {r && (
+            <g opacity={comparison?.runs.length ? 0.48 : 1}>
+              <Overlay g={r.graph} mini zoom={k} />
+            </g>
+          )}
+          {comparison?.runs.map((row, i) => (
+            <line
+              key={i}
+              data-span={i}
+              stroke={idx === i ? '#be124b' : '#d95800'}
+              strokeWidth={((idx === i ? 18 : 12) * w) / 1800 / k}
+              strokeLinecap="round"
+              x1={row.x}
+              y1={row.y}
+              x2={row.to_x}
+              y2={row.to_y}
+              style={{ cursor: 'pointer' }}
+            />
+          ))}
+          {chosen &&
+            diff &&
+            (() => {
+              const sel = diff[chosen.side].runs[chosen.index]
+              return (
+                <g fill="white" stroke="#be124b" strokeWidth={(4 * w) / 1800 / k} pointerEvents="none">
+                  <line
+                    x1={sel.x}
+                    y1={sel.y}
+                    x2={sel.to_x}
+                    y2={sel.to_y}
+                    strokeWidth={((chosen.side === side ? 10 : 6) * w) / 1800 / k}
+                    strokeDasharray={chosen.side === side ? undefined : (12 * w) / 1800 / k}
+                  />
+                  <circle cx={sel.x} cy={sel.y} r={(9 * w) / 1800 / k} />
+                  <circle cx={sel.to_x} cy={sel.to_y} r={(9 * w) / 1800 / k} />
+                </g>
+              )
+            })()}
           {marker && (
-            <g fill="none" stroke="#192b42" strokeWidth={2 / k}>
+            <g pointerEvents="none" fill="none" stroke="#192b42" strokeWidth={2 / k}>
               <circle cx={marker.x} cy={marker.y} r={23 / k} />
               <path d={`M${marker.x} 0V${h} M0 ${marker.y}H${w}`} strokeDasharray={8 / k} opacity=".7" />
             </g>
@@ -181,8 +303,34 @@ function Pair({ close }: { close: () => void }) {
       <div className="row">
         <button onClick={close}>一覧に戻る</button>
         <h2>同期比較</h2>
-        <small>ドラッグとホイールで両図面を同時に移動・拡大</small>
+        <small>
+          {diff ? '橙は片側のみ。重複率は中心線の長さで計算' : 'ドラッグとホイールで両図面を同時に移動・拡大'}
+        </small>
         <span className="grow" />
+        <label>
+          許容幅
+          <select
+            aria-label="比較の許容幅"
+            value={tol}
+            onChange={(ev) => {
+              clear()
+              setTol(+ev.target.value)
+            }}
+          >
+            {[1, 2, 3, 5, 8, 12].map((t) => (
+              <option key={t} value={t}>
+                {t} px
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          className={diff ? '' : 'primary'}
+          disabled={left === 'raw' || right === 'raw' || left === right}
+          onClick={diff ? clear : compare}
+        >
+          {diff ? '差分を隠す' : '差分を表示'}
+        </button>
         <button onClick={reset}>{Math.round(k * 100)}%　全体表示</button>
       </div>
       <div className="pair-grid">

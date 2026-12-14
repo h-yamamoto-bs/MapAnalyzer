@@ -1,7 +1,7 @@
 """Editable graph in image pixels. Intersections only connect by shared node ID."""
 
 from collections import defaultdict
-from itertools import combinations
+from itertools import combinations, pairwise
 from math import dist, hypot
 from typing import Literal
 
@@ -17,6 +17,7 @@ class Node(Record):
     x: float = Field(ge=0, le=10000)
     y: float = Field(ge=0, le=10000)
     outlet: bool = False
+    ignoreRepair: bool = False
     inlet: bool = False
     inflow: float | None = Field(None, gt=0, le=100000)
     elevation: float | None = Field(None, ge=-10000, le=10000)
@@ -195,14 +196,35 @@ def shortest_path(graph, start, end):
     return route[::-1]
 
 
+def open_components(adj):
+    """Component labels considering only links that are open in the model."""
+    components = {}
+    for i in adj:
+        if i in components:
+            continue
+        todo = [i]
+        while todo:
+            j = todo.pop()
+            if j in components:
+                continue
+            components[j] = i
+            todo.extend(k for k, e in adj[j] if not e.closed)
+    return components
+
+
+def rank_suggestions(rows):
+    return sorted(rows, key=lambda r: (r["createsCycle"], r["pixels"]))[:200]
+
+
 def gaps(graph, limit=45):
     """Propose facing ends only, never connect automatically."""
     nodes = {n.id: n for n in graph.nodes}
     adj = adjacency(graph)
+    components = open_components(adj)
     buckets = defaultdict(list)
     matches = []
     for k, arms in adj.items():
-        if len(arms) != 1:
+        if len(arms) != 1 or arms[0][1].closed or nodes[k].inlet or nodes[k].outlet or nodes[k].ignoreRepair:
             continue
         a = nodes[k]
         x, y = int(a.x // limit), int(a.y // limit)
@@ -214,15 +236,94 @@ def gaps(graph, limit=45):
                         continue
                     c = nodes[arms[0][0]]
                     v = nodes[adj[b.id][0][0]]
-                    pair = {"a": a.id, "b": b.id, "pixels": round(d, 2)}
-                    if cosine(a, c, b) < -0.90 and cosine(b, v, a) < -0.90:
+                    pair = {
+                        "a": a.id,
+                        "b": b.id,
+                        "pixels": round(d, 2),
+                        "createsCycle": components[a.id] == components[b.id],
+                    }
+                    left, right = cosine(a, c, b), cosine(b, v, a)
+                    if left < -0.90 and right < -0.90:
                         matches.append(pair)
                     elif (p := corner(a, b, c, v)) is not None:
                         matches.append(pair | {"corner": p})
+                    elif not pair["createsCycle"] and min(left, right) < -0.992 and max(left, right) < -0.5:
+                        # A break just before a bend may leave only one arm
+                        # on the original axis. Show the direct option explicitly.
+                        matches.append(pair | {"bend": True})
                     if len(matches) > 2000:
-                        return sorted(matches, key=lambda r: r["pixels"])[:200]
+                        return rank_suggestions(matches)
         buckets[x, y].append(a)
-    return sorted(matches, key=lambda r: r["pixels"])[:200]
+    return rank_suggestions(matches)
+
+
+def tee_target(end, prev, a, b, limit):
+    """Intersect the outgoing ray with the open interior of the target."""
+    ux, uy = end.x - prev.x, end.y - prev.y
+    vx, vy = b.x - a.x, b.y - a.y
+    cross = ux * vy - uy * vx
+    if abs(cross) < 0.65 * hypot(ux, uy) * hypot(vx, vy):
+        return None
+    dx, dy = a.x - end.x, a.y - end.y
+    t = (dx * vy - dy * vx) / cross
+    p = (dx * uy - dy * ux) / cross
+    if not 0 < p < 1 or min(p, 1 - p) * hypot(vx, vy) < 3:
+        return None
+    distance = t * hypot(ux, uy)
+    if not 0.05 < distance <= limit:
+        return None
+    return {"x": a.x + p * vx, "y": a.y + p * vy, "pixels": round(distance, 2)}
+
+
+def taps(graph, limit=45):
+    """Propose a perpendicular extension, one nearest eligible segment per end."""
+    adj = adjacency(graph)
+    nodes = {n.id: n for n in graph.nodes}
+    buckets = defaultdict(list)
+    size = max(16, limit)
+    for n in graph.nodes:
+        if len(adj[n.id]) != 1 or n.inlet or n.outlet or n.ignoreRepair:
+            continue
+        i, e = adj[n.id][0]
+        if not e.closed and dist(n.xy, nodes[i].xy) >= 6:
+            buckets[int(n.x // size), int(n.y // size)].append((n, nodes[i]))
+    best = {}
+    components = open_components(adj)
+    if not buckets:
+        return []
+    visits = 0
+    for edge in graph.edges:
+        if edge.closed:
+            continue
+        a, b = nodes[edge.a], nodes[edge.b]
+        # Sample an edge at intervals <= one cell. The closest sample to any
+        # candidate is within 1.5 cells, even on the longest diagonals.
+        count = int(dist(a.xy, b.xy) / size) + 1
+        tested = set()
+        for k in range(count + 1):
+            x = int((a.x + (b.x - a.x) * k / count) // size)
+            y = int((a.y + (b.y - a.y) * k / count) // size)
+            for i in range(x - 2, x + 3):
+                for j in range(y - 2, y + 3):
+                    if (i, j) in tested:
+                        continue
+                    tested.add((i, j))
+                    visits += 1
+                    if visits > 1000000:
+                        return rank_suggestions(best.values())
+                    for end, prev in buckets.get((i, j), ()):
+                        visits += 1
+                        if end.id in (edge.a, edge.b) or prev.id in (edge.a, edge.b):
+                            continue
+                        point = tee_target(end, prev, a, b, limit)
+                        if point and (end.id not in best or point["pixels"] < best[end.id]["pixels"]):
+                            best[end.id] = {
+                                "node": end.id,
+                                "edge": edge.id,
+                                "createsCycle": components[end.id] == components[a.id],
+                                **point,
+                            }
+    return rank_suggestions(best.values())
 
 
 class Operation(Record):
@@ -230,6 +331,10 @@ class Operation(Record):
         "connect",
         "move",
         "split",
+        "extend",
+        "insert",
+        "route",
+        "batch",
         "delete",
         "cross",
         "merge",
@@ -247,12 +352,19 @@ class Operation(Record):
         "isolate",
         "diameters",
         "bridge",
+        "ignoreRepair",
         "inflow",
     ]
     id: int = 0
     other: int | None = None
     x: float | None = Field(None, ge=0, le=10000)
     y: float | None = Field(None, ge=0, le=10000)
+    to_x: float | None = Field(None, ge=0, le=10000)
+    to_y: float | None = Field(None, ge=0, le=10000)
+    snap: float = Field(3, ge=0, le=30)
+    points: list[tuple[float, float]] = Field(default_factory=list, max_length=512)
+    ids: list[int] = Field(default_factory=list, max_length=16000)
+    mode: Literal["assign", "newGroup", "delete", "keep"] = "assign"
     group: int | None = None
     name: str | None = None
     color: str | None = None
@@ -294,10 +406,78 @@ def edit(graph, ops):
         for i in ids - used:
             ns.pop(i, None)
 
+    def snap(x, y, tolerance):
+        """Attach an imported endpoint, splitting a nearby pipe if necessary."""
+        if x is None or y is None:
+            raise ValueError("取り込む区間の両端を指定してください")
+        p = (x, y)
+        eps = 1e-6
+        candidates = sorted((dist(n.xy, p), n.id) for n in ns.values() if dist(n.xy, p) <= tolerance + eps)
+        if candidates:
+            d, k = candidates[0]
+            if len(candidates) > 1 and candidates[1][0] - d < eps:
+                raise ValueError("接続する点が複数あります。平面図で個別に接続してください")
+            return k
+        hits = []
+        for e in es.values():
+            a, b = ns[e.a], ns[e.b]
+            dx, dy = b.x - a.x, b.y - a.y
+            u = ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy)
+            if not 0 < u < 1:
+                continue
+            q = (a.x + u * dx, a.y + u * dy)
+            if dist(p, q) <= tolerance + eps:
+                hits.append((dist(p, q), e.id, q))
+        if not hits:
+            return add(x, y)
+        hits.sort()
+        d, edge, q = hits[0]
+        if len(hits) > 1 and hits[1][0] - d < eps:
+            raise ValueError("接続先の管が複数あります。平面図で個別に接続してください")
+        e = es[edge]
+        # A run stops on the boundary of the reference corridor. Its
+        # projection may lie a fraction of a pixel away from a real junction.
+        # Avoid adding a short artificial pipe in that case.
+        near = [n for n in ns.values() if dist(n.xy, q) <= min(3, tolerance) + eps]
+        if len(near) > 1:
+            raise ValueError("接続先の点が複数あります。平面図で個別に接続してください")
+        if len(near) == 1 and near[0].id in (e.a, e.b):
+            return near[0].id
+        k = add(*q)
+        connect(k, e.b, e.group, e)
+        e.b = k
+        e.manual = True
+        return k
+
     for op in ops:
         i = op.id
         j = op.other
         match op.action:
+            case "batch":
+                chosen = set(op.ids)
+                if not chosen or len(chosen) != len(op.ids) or not chosen.issubset(es):
+                    raise ValueError("一括変更する区間を重複なく選択してください")
+                if op.mode in {"delete", "keep"}:
+                    removed = chosen if op.mode == "delete" else es.keys() - chosen
+                    affected = {v for eid in removed for v in (es[eid].a, es[eid].b)}
+                    for eid in removed:
+                        del es[eid]
+                    prune(affected)
+                else:
+                    group = op.group
+                    if op.mode == "newGroup":
+                        group = uid(gs)
+                        gs[group] = new_group(group)
+                    if op.diameter is None and op.closed is None and group is None:
+                        raise ValueError("変更する属性を指定してください")
+                    for eid in chosen:
+                        e = es[eid]
+                        if group is not None:
+                            e.group = group
+                        if op.diameter is not None:
+                            e.diameter = op.diameter
+                        if op.closed is not None:
+                            e.closed = op.closed
             case "trace":
                 route = shortest_path(graph, i, j)
                 gid = uid(gs)
@@ -371,6 +551,52 @@ def edit(graph, ops):
                         ids.update([e.a, e.b])
                         del es[k]
                 prune(ids)
+            case "route":
+                if len(op.points) < 2:
+                    raise ValueError("経路に 2 点以上指定してください")
+                a = snap(*op.points[0], op.snap)
+                b = snap(*op.points[-1], op.snap)
+                if a == b:
+                    raise ValueError("両端が同じ点になりました。接続範囲を小さくしてください")
+                group = op.group
+                if group is None:
+                    group = uid(gs)
+                    gs[group] = new_group(group)
+                points = [a]
+                for x, y in op.points[1:-1]:
+                    if min(dist(ns[points[-1]].xy, (x, y)), dist(ns[b].xy, (x, y))) >= 0.5:
+                        points.append(add(x, y))
+                points.append(b)
+                for u, v in pairwise(points):
+                    connect(u, v, group)
+                    if op.diameter is not None:
+                        es[max(es)].diameter = op.diameter
+            case "insert":
+                a = snap(op.x, op.y, op.snap)
+                b = snap(op.to_x, op.to_y, op.snap)
+                if a == b or any({a, b} == {e.a, e.b} for e in es.values()):
+                    raise ValueError("接続先が同じ、または既に区間があります。比較の許容幅を調整してください")
+                connect(a, b, op.group)
+                if op.diameter is not None:
+                    es[max(es)].diameter = op.diameter
+                if op.closed is not None:
+                    es[max(es)].closed = op.closed
+            case "extend":
+                arms = adjacency(graph)[i]
+                e = es[j]
+                if len(arms) != 1 or e.closed or arms[0][1].closed or ns[i].outlet or ns[i].inlet:
+                    raise ValueError("開通した区間と、流入点・放流口以外の端点を選んでください")
+                prev, source = arms[0]
+                if prev in (e.a, e.b) or i in (e.a, e.b):
+                    raise ValueError("接続済みの区間です")
+                point = tee_target(ns[i], ns[prev], ns[e.a], ns[e.b], 500)
+                if not point:
+                    raise ValueError("端点の延長線が区間と交わりません")
+                k = add(point["x"], point["y"])
+                connect(k, e.b, e.group, e)
+                e.b = k
+                e.manual = True
+                connect(i, k, source.group, source)
             case "split":
                 e = es[i]
                 a = ns[e.a]
@@ -402,6 +628,14 @@ def edit(graph, ops):
             case "merge":
                 if i == j:
                     raise ValueError("別の点を選択してください")
+                for field in ("inflow", "elevation"):
+                    value = getattr(ns[j], field)
+                    old = getattr(ns[i], field)
+                    if old is not None and value is not None and old != value:
+                        raise ValueError("重なる点に異なる管底高または流入量があります。値を確認してください")
+                    if value is not None:
+                        setattr(ns[i], field, value)
+                ns[i].ignoreRepair |= ns[j].ignoreRepair
                 ns[i].outlet |= ns[j].outlet
                 ns[i].inlet |= ns[j].inlet
                 for k, e in list(es.items()):
@@ -416,6 +650,8 @@ def edit(graph, ops):
                         e.b = i
                     e.manual = True
                 del ns[j]
+            case "ignoreRepair":
+                ns[i].ignoreRepair = not ns[i].ignoreRepair
             case "outlet" | "inlet":
                 n = ns[i]
                 setattr(n, op.action, not getattr(n, op.action))

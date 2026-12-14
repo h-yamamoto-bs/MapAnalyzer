@@ -6,9 +6,9 @@ import numpy as np
 from mapanalyzer.vision import Settings
 
 
-def independent_cases():
-    for index in range(24):
-        rng = np.random.default_rng(88291 + index)
+def independent_cases(seed=88291, count=24, prefix="holdout"):
+    for index in range(count):
+        rng = np.random.default_rng(seed + index)
         kind = ["shaded", "narrow", "colour", "lowcontrast", "overprint", "broken"][index % 6]
         # Full-width collector and a smooth turn, fed by nonuniform side branches.
         x, y = (int(v) for v in rng.integers([920, 480], [1040, 570]))
@@ -44,7 +44,7 @@ def independent_cases():
             img = img.astype(float) * np.linspace(0.62, 0.99, 1200)[None, :, None]
         img = np.clip(img + rng.normal(0, 4, (*img.shape[:2], 1)), 0, 255).astype("uint8")
         yield (
-            f"holdout-{kind}-{index:02}",
+            f"{prefix}-{kind}-{index:02}",
             cv.imencode(".jpg", img, [cv.IMWRITE_JPEG_QUALITY, 75])[1].tobytes(),
             routes,
             Settings(),

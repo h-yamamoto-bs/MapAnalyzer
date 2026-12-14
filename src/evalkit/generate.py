@@ -2,6 +2,8 @@
 
 import json
 import random
+from itertools import pairwise
+from math import dist
 from pathlib import Path
 
 import cv2 as cv
@@ -159,7 +161,20 @@ def create(path, variant=0):
     if variant == 4:
         c.setDash(22, 14)
     for p in paths:
-        line(p, "0088bf" if variant == 2 else "181818", 3 if variant == 2 else 7)
+        if variant == 5:
+            # A grated channel with two outer rails, a longitudinal divider
+            # and short transverse bars, including the diagonal bend.
+            line(p, "181818", 20)
+            line(p, "ffffff", 16)
+            line(p, "181818", 1.8)
+            for a, b in pairwise(p):
+                length = dist(a, b)
+                u, v = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+                for d in range(0, round(length) + 1, 11):
+                    x, y = a[0] + u * d, a[1] + v * d
+                    line([(x - 9 * v, y + 9 * u), (x + 9 * v, y - 9 * u)], "181818", 2)
+        else:
+            line(p, "0088bf" if variant == 2 else "181818", 3 if variant == 2 else 7)
     c.showPage()
     c.save()
     return routes if variant == 1 else paths
@@ -181,10 +196,13 @@ def main():
             scan = np.clip(cv.GaussianBlur(scan, (5, 5), 1) * 0.8 + noise + 25, 0, 255).astype("uint8")
             cv.imwrite(str(DEST / "scan.jpg"), scan, [cv.IMWRITE_JPEG_QUALITY, 63])
             refs["scan"] = [[(rot @ [x, y, 1]).tolist() for x, y in path] for path in routes]
+    refs["grated"] = create(DEST / "grated.pdf", 5)
+    with pdf.PdfDocument(DEST / "grated.pdf") as doc:
+        cv.imwrite(str(DEST / "grated.png"), doc[0].render(scale=2).to_numpy())
     (DEST / "truth.json").write_text(json.dumps(refs, indent=1))
     with pdf.PdfDocument.new() as doc:
         for name in refs:
-            if name != "scan":
+            if name not in ("scan", "grated"):
                 with pdf.PdfDocument(DEST / (name + ".pdf")) as src:
                     doc.import_pages(src)
         doc.save(DEST / "book.pdf")

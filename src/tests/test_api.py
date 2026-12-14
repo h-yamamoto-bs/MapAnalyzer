@@ -79,10 +79,57 @@ async def test_errors_are_not_internal(client):
 
 async def test_web_has_no_native_save_and_no_unauthenticated_upload(client):
     assert (await client.post("/api/v1/analyze", content=b"not multipart")).status_code == 401
-    assert (
-        await client.post("/api/v1/save", headers=auth, files={"file": ("foo", b"abc")})
-    ).status_code in (
+    assert (await client.post("/api/v1/save", headers=auth, files={"file": ("foo", b"abc")})).status_code in (
         404,
         405,
     )
     assert "x-map-save" not in (await client.get("/")).headers
+
+
+async def test_bidirectional_compare(client):
+    from mapanalyzer.network import make_graph
+
+    a = make_graph([(20, 0), (50, 0)], [(0, 1)]).model_dump()
+    b = make_graph([(20, 0), (60, 0)], [(0, 1)]).model_dump()
+    req = {"left": a, "right": b, "tolerance": 3}
+    assert (await client.post("/api/v1/compare", json=req)).status_code == 401
+    response = await client.post("/api/v1/compare", headers=auth, json=req)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["left"]["runs"] == []
+    assert data["right"]["runs"][0]["length"] == pytest.approx(7)
+    req["tolerance"] = -1
+    assert (await client.post("/api/v1/compare", headers=auth, json=req)).status_code == 422
+
+
+async def test_follow(client):
+    file = (await client.get("/api/v1/examples/break.pdf", headers=auth)).content
+
+    async def request(points):
+        return await client.post(
+            "/api/v1/follow", headers=auth, files={"file": ("page.pdf", file)}, data={"anchors": points}
+        )
+
+    assert (await request("[[0,1]]")).status_code == 422
+    assert (await request("[[10,10],[21000,2]]")).status_code == 422
+    result = await request("[[1040,898],[1069,898]]")
+    assert result.status_code == 200 and result.json()["unsupported"] == 18
+
+
+async def test_ocr_search_without_mutating_the_graph(client, monkeypatch):
+    monkeypatch.setattr("mapanalyzer.ocr.recognize", lambda img: ("local", ["eng"], [("Outfall", 0.95, 0.9)]))
+    file = (await client.get("/api/v1/examples/west.png", headers=auth)).content
+    result = await client.post("/api/v1/labels", headers=auth, files={"file": ("page.png", file)})
+    assert result.status_code == 200
+    assert result.json()["labels"] == [{"label": "OUTFALL", "x": 1710, "y": 1080}]
+    assert "graph" not in result.json()
+
+
+async def test_docs_match_the_live_web_endpoints(client):
+    import json
+
+    from evalkit.specs import DOCS
+
+    for path, name in [("/api/v1/settings", "settings.schema"), ("/openapi.json", "openapi")]:
+        live = (await client.get(path, headers=auth)).json()
+        assert live == json.loads((DOCS / (name + ".json")).read_text(encoding="utf-8"))

@@ -3,6 +3,7 @@
 import base64
 import itertools
 from ctypes import byref, c_float, c_int, c_uint
+from functools import lru_cache
 from io import BytesIO
 from math import dist, sqrt
 from threading import Lock
@@ -15,7 +16,8 @@ from PIL import Image, ImageOps
 from pydantic import Field
 from pypdfium2 import raw
 
-from .network import Record, gaps, make_graph
+from .network import Record, gaps, make_graph, taps
+from .words import OUTLET_WORDS
 
 pdf_lock = Lock()
 cv.setNumThreads(2)
@@ -33,6 +35,7 @@ class Settings(Record):
     color_range: int = Field(60, ge=1, le=255)
     roi: tuple[int, int, int, int] | None = None
     invert: bool = False
+    denoise: bool = True
     pdf_styles: list[str] = Field(default_factory=list, max_length=150)
 
 
@@ -124,10 +127,14 @@ def outlet_labels(page, bitmap):
     text = page.get_textpage()
     conv = bitmap.get_posconv(page)
     labels = []
-    for word in ("放流口", "排出口", "放流水", "OUTFALL", "OUTLET", "DISCHARGE"):
+    indices = set()
+    for word in OUTLET_WORDS:
         search = text.search(word)
         while len(labels) < 80 and (match := search.get_next()):
             i, count = match
+            if i in indices:
+                continue
+            indices.update(range(i, i + count))
             boxes = [text.get_charbox(i + k) for k in range(count)]
             x = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) / 2
             y = (min(b[1] for b in boxes) + max(b[3] for b in boxes)) / 2
@@ -135,6 +142,86 @@ def outlet_labels(page, bitmap):
             labels.append({"x": px, "y": py, "label": word})
         search.close()
     return labels
+
+
+def rectangle_candidates(base, s):
+    """Walk horizontal and vertical scan lines separately.
+
+    A drain running nearly parallel to a wall can fuse two runs into one
+    connected component. Track runs with similar endpoints instead, then
+    confirm the other two sides against the ink before removing anything.
+    """
+
+    def runs(mask):
+        length = 2 * (s.minimum // 2) + 1
+        strips = cv.morphologyEx(mask, cv.MORPH_OPEN, np.ones((1, length), np.uint8), borderValue=0)
+        y, x = np.nonzero(np.diff(np.pad(strips, ((0, 0), (1, 1))), axis=1))
+        if len(x) > 300000:
+            raise ValueError("矩形候補が多いため範囲を指定してください")
+        seen = {}
+        lines = []
+        for a, b, j in zip(x[::2].tolist(), x[1::2].tolist(), y[::2].tolist()):
+            for dx in (0, 1, -1, 2, -2):
+                prev = seen.get(a + dx)
+                if prev and abs(prev[1] - b) <= 3 and prev[3] == j - 1:
+                    prev[3] = j
+                    seen[a] = prev
+                    break
+            else:
+                seen[a] = [a, b, j, j]
+                lines.append(seen[a])
+        return sorted(
+            [(a, b, (j + k) // 2, k - j + 1) for a, b, j, k in lines if k - j + 1 <= max(15, s.width * 3)]
+        )
+
+    rects = []
+    tol = max(5, s.width * 2)
+    checked = 0
+    for transpose in (False, True):
+        m = base.T if transpose else base
+        r = runs(m)
+        for idx, (x, u, y, w) in enumerate(r):
+            for j in range(idx + 1, len(r)):
+                a, b, v, h = r[j]
+                if a - x > tol:
+                    break
+                checked += 1
+                if checked > 1000000:
+                    raise ValueError("矩形候補が多いため範囲を指定してください")
+                if abs(b - u) > tol or not s.minimum < abs(y - v) < m.shape[0] * 0.75:
+                    continue
+                top, bottom = sorted((y, v))
+                thickness = max(h, w)
+                off = thickness // 2
+                left = (a + x) // 2 + off
+                right = (b + u) // 2 - 1 - off
+                if right - left < s.minimum:
+                    continue
+
+                def supported(c, m=m, top=top, bottom=bottom):
+                    run = m[top : bottom + 1, max(0, c - 2) : c + 3]
+                    return np.any(run, axis=1).mean() >= 0.98
+
+                if not supported(left) or not supported(right):
+                    continue
+                p = (top, left, bottom, right) if transpose else (left, top, right, bottom)
+                if any(max(abs(j - k) for j, k in zip(p, q)) <= tol for q in rects):
+                    continue
+                rects.append((*p, thickness))
+                if len(rects) > 1500:
+                    raise ValueError("矩形候補が多いため範囲を指定してください")
+    return rects
+
+
+def directional(mask, reach, count, op):
+    stable = np.zeros_like(mask)
+    for angle in np.linspace(0, np.pi, count, endpoint=False):
+        dx = round(reach * np.cos(angle))
+        dy = round(reach * np.sin(angle))
+        kernel = np.zeros((2 * abs(dy) + 1, 2 * abs(dx) + 1), np.uint8)
+        cv.line(kernel, (abs(dx) - dx, abs(dy) - dy), (abs(dx) + dx, abs(dy) + dy), 1, 1)
+        stable |= cv.morphologyEx(mask, op, kernel, borderValue=0)
+    return stable
 
 
 def suppress_repeats(mask, s):
@@ -150,38 +237,10 @@ def suppress_repeats(mask, s):
     strong = cv.morphologyEx(base, cv.MORPH_OPEN, cv.getStructuringElement(cv.MORPH_ELLIPSE, (5, 5)))
     if cv.countNonZero(strong) > 0.55 * cv.countNonZero(base):
         base = strong
-    reach = 2 * (s.minimum // 2) + 1
-    runs = []
-    for k in [(1, reach), (reach, 1)]:
-        opened = cv.morphologyEx(base, cv.MORPH_OPEN, np.ones(k, np.uint8))
-        stats = cv.connectedComponentsWithStats(opened)[2][1:, :4].tolist()
-        runs.append([t for t in stats if min(t[2:]) <= max(15, 3 * s.width)])
-    horiz, vert = runs
-    if len(horiz) > 2500 or len(vert) > 2500:
-        raise ValueError("矩形候補が多いため範囲を指定してください")
-    rects = []
-    tol = max(5, s.width * 2)
-    for i, (x, y, w, h) in enumerate(horiz):
-        for u, v, b, c in horiz[i + 1 :]:
-            if abs(x - u) > tol or abs(w - b) > tol or abs(v - y) < s.minimum:
-                continue
-            top = min(y, v)
-            bottom = max(y + h, v + c)
-            if bottom - top > mask.shape[0] * 0.75:
-                continue
-            sides = [
-                (a, d)
-                for a, t, d, length in vert
-                if abs(t - top) <= tol and abs(t + length - bottom) <= tol
-            ]
-            left = next((a + d // 2 for a, d in sides if abs(a - x) <= tol), None)
-            right = next((a + d // 2 for a, d in sides if abs(a + d - x - w) <= tol), None)
-            if left is None or right is None:
-                continue
-            rects.append((left, min(y + h // 2, v + c // 2), right, max(y + h // 2, v + c // 2), max(h, c)))
-            if len(rects) > 2000:
-                raise ValueError("矩形候補が多いため範囲を指定してください")
+    rects = rectangle_candidates(base, s)
+    tol = max(5, 2 * s.width)
     discard = np.zeros_like(mask)
+    repeated = []
     for x, y, r, b, t in rects:
         if (
             sum(
@@ -192,27 +251,53 @@ def suppress_repeats(mask, s):
             )
             >= 3
         ):
-            cv.rectangle(discard, (x, y), (r, b), 255, t + 2)
+            repeated.append((x, y, r, b, t))
+    # Many rooms may have different sizes. In this case also reject
+    # tank outlines by requiring a longer straight stretch than a chord.
+    equipment = len(rects) >= 4 and len(repeated) < 0.80 * len(rects)
+    for x, y, r, b, t in rects if equipment else repeated:
+        cv.rectangle(discard, (x, y), (r, b), 255, t + 2)
     if not cv.countNonZero(discard):
         return np.zeros_like(mask)
     clean = base & ~discard
     # A crossing needs aligned ink on both sides of a removed wall.
-    bridge = np.zeros_like(mask)
-    reach = max(9, min(tol * 2, 36))
-    for a in np.linspace(0, np.pi, 24, endpoint=False):
-        dx = round(reach * np.cos(a))
-        dy = round(reach * np.sin(a))
-        kernel = np.zeros((2 * abs(dy) + 1, 2 * abs(dx) + 1), np.uint8)
-        cv.line(kernel, (abs(dx) - dx, abs(dy) - dy), (abs(dx) + dx, abs(dy) + dy), 1, 1)
-        bridge |= cv.morphologyEx(clean, cv.MORPH_CLOSE, kernel, borderValue=0)
+    bridge = directional(clean, max(7, min(2 * s.width, 30)), 32, cv.MORPH_CLOSE)
     clean |= bridge & base & discard
-    # Reduce noise while preserving the continuous evidence at crossings.
-    filtered = cv.morphologyEx(clean, cv.MORPH_OPEN, cv.getStructuringElement(cv.MORPH_ELLIPSE, (5, 5)))
-    if cv.countNonZero(filtered) > 0.6 * cv.countNonZero(clean):
-        for _ in range(10):
-            filtered = cv.dilate(filtered, None) & clean
-        return filtered
-    return clean
+    if equipment:
+        f = directional(clean, max(8, min(round(s.minimum * 0.54), 40)), 36, cv.MORPH_OPEN)
+        return cv.dilate(f, None, iterations=2) & clean
+    # Require a long run so adjoining glyphs don't survive with the pipes.
+    filtered = directional(clean, max(4, min(s.minimum // 4, 18)), 24, cv.MORPH_OPEN)
+    for _ in range(4):
+        filtered = cv.dilate(filtered, None) & clean
+    if s.denoise and cv.countNonZero(filtered):
+        # Some widths are lost where two runs touch. Revisit only the
+        # discarded ink with a long, directional support test.
+        fringe = filtered.copy()
+        for _ in range(3):
+            fringe = cv.dilate(fringe, None) & base
+        filtered |= directional(fringe, max(4, min(s.minimum // 4, 18)), 24, cv.MORPH_OPEN)
+        partial = trace(filtered, s, denoise=True)
+        for pair in gaps(partial, min(120, s.minimum * 2)):
+            if "corner" in pair:
+                continue
+            a, b = [partial.nodes[pair[k]].xy for k in ("a", "b")]
+            xx, yy = np.rint(np.linspace(a, b, max(2, round(pair["pixels"])))).astype(int).T
+            if np.count_nonzero(mask[yy, xx]) >= 0.90 * len(xx):
+                # Even on a strong match do not draw across unprinted space.
+                margin = min(15, max(5, s.width + 2))
+                x, y = max(0, min(xx) - margin), max(0, min(yy) - margin)
+                roi = np.s_[y : max(yy) + margin + 1, x : max(xx) + margin + 1]
+                ink = np.zeros_like(mask[roi])
+                cv.line(
+                    ink,
+                    (int(xx[0] - x), int(yy[0] - y)),
+                    (int(xx[-1] - x), int(yy[-1] - y)),
+                    255,
+                    2 * margin - 3,
+                )
+                filtered[roi] |= ink & mask[roi]
+    return filtered
 
 
 def hybrid(mask, minimum, width):
@@ -237,13 +322,7 @@ def hybrid(mask, minimum, width):
         )
     # Multi-orientation opening, then recover a narrow margin at corners.
     reach = max(4, min(16, round(minimum * 0.22)))
-    stable = np.zeros_like(mask)
-    for angle in np.linspace(0, np.pi, 18, endpoint=False):
-        dx = round(reach * np.cos(angle))
-        dy = round(reach * np.sin(angle))
-        kernel = np.zeros((2 * abs(dy) + 1, 2 * abs(dx) + 1), np.uint8)
-        cv.line(kernel, (abs(dx) - dx, abs(dy) - dy), (abs(dx) + dx, abs(dy) + dy), 1, 1)
-        stable |= cv.morphologyEx(mask, cv.MORPH_OPEN, kernel)
+    stable = directional(mask, reach, 18, cv.MORPH_OPEN)
     # Bounded reconstruction follows the original foreground through
     # stair-step bends, without joining distinct components.
     for _ in range(reach):
@@ -255,8 +334,24 @@ def hybrid(mask, minimum, width):
     return stable
 
 
-def restore_dashes(mask, s):
+def restore_dashes(mask, s, unfiltered=None):
     """Bridge aligned dash chains only if at least three separated runs support a line."""
+    # A directional filter can erase the short strokes needed for
+    # dashed lines. Preserve these when a drawing has many short marks.
+    chain = False
+    if unfiltered is not None and cv.countNonZero(unfiltered):
+        stats = cv.connectedComponentsWithStats(unfiltered)[2][1:]
+        span = stats[:, 2:4].max(axis=1)
+        short = (span >= 5) & (span <= max(20, s.minimum))
+        if short.sum() >= 6 and stats[short, 4].sum() > 0.45 * stats[:, 4].sum():
+            mask = unfiltered
+            chain = True
+            if s.width >= 3:
+                wide = cv.morphologyEx(
+                    mask, cv.MORPH_OPEN, cv.getStructuringElement(cv.MORPH_ELLIPSE, (5, 5))
+                )
+                if cv.countNonZero(wide) > 0.62 * cv.countNonZero(mask):
+                    mask = wide
     result = np.zeros_like(mask)
     skel = thin(mask)
     limit = max(6, min(52, s.minimum // 2))
@@ -266,6 +361,7 @@ def restore_dashes(mask, s):
     if lines is None:
         return result
     support = cv.dilate(skel, np.ones((3, 3), np.uint8))
+    spacings = []
     for x, y, u, v in lines[:6000, 0]:
         n = max(abs(u - x), abs(v - y)) + 1
         xx = np.rint(np.linspace(x, u, n)).astype(int)
@@ -277,6 +373,13 @@ def restore_dashes(mask, s):
         long = (stop - start) >= max(3, s.width)
         if long.sum() >= 3 and ink.mean() > 0.37 and max(start[1:] - stop[:-1]) <= limit:
             cv.line(result, (x, y), (u, v), 255, 2)
+            if chain:
+                changes = np.diff(np.r_[False, mask[yy, xx] > 0, False].astype(int))
+                periods = np.flatnonzero(changes == 1)[1:] - np.flatnonzero(changes == -1)[:-1]
+                spacings.extend(periods[(periods >= 2) & (periods <= limit)].tolist())
+    if chain and len(spacings) >= 2:
+        reach = max(4, min(22, round((float(np.median(spacings)) + 3) / 2)))
+        return mask | directional(mask, reach, 18, cv.MORPH_CLOSE)
     if not cv.countNonZero(result):
         return result
     # Recover short runs and missing endpoints only in this opt-in result.
@@ -287,6 +390,84 @@ def restore_dashes(mask, s):
             result, cv.MORPH_CLOSE, np.ones(dims, np.uint8), borderType=cv.BORDER_CONSTANT, borderValue=0
         )
     return result
+
+
+def grating_mask(mask, s):
+    """Find repeated cells inside a narrow channel outlined by two rails.
+
+    A true mesh of separate pipes can look the same. Keep the pixel graph
+    available separately and return an alternative only when cells repeat.
+    """
+    if not cv.countNonZero(mask) or cv.countNonZero(mask) > min(2_400_000, mask.size * 0.48):
+        return None
+    _, labels, stats, _ = cv.connectedComponentsWithStats(~mask, connectivity=4)
+    x, y, w, h, area = stats.T
+    max_cell = max(8, min(55, round(s.minimum * max(1.0, max(mask.shape) / 1800) / 2)))
+    eligible = (
+        (x > 0)
+        & (y > 0)
+        & (x + w < mask.shape[1])
+        & (y + h < mask.shape[0])
+        & (w >= 3)
+        & (h >= 3)
+        & (w <= max_cell)
+        & (h <= max_cell)
+        & (area >= 18)
+        & (area > 0.36 * w * h)
+        & (area < max_cell**2)
+    )
+    eligible[0] = False
+    if eligible.sum() < 8:
+        return None
+    # Robust mode in log area; a row of small letters rarely matches the
+    # count and density of similarly sized closed holes in one connected band.
+    sizes = area[eligible]
+    bins = np.rint(np.log2(sizes) * 2).astype(int)
+    peak = np.bincount(bins).argmax()
+    mode = 2 ** (peak / 2)
+    typical = eligible & (area >= mode * 0.53) & (area <= mode * 1.90)
+    if typical.sum() < 8:
+        return None
+    # Partial cells at corners can be much smaller than regular cells.
+    # Fill them too, but only typical ones count as detection evidence.
+    tiny = (
+        (w <= max_cell)
+        & (h <= max_cell)
+        & (x > 0)
+        & (y > 0)
+        & (x + w < mask.shape[1])
+        & (y + h < mask.shape[0])
+    )
+    tiny[0] = False
+    raw = mask | (tiny.astype(np.uint8)[labels] * 255)
+    seed = typical.astype(np.uint8)[labels]
+    del labels
+    # Erode out thin leaders or wall lines touching the grate.
+    r = max(2, min(17, round(mode**0.5 * 0.35)))
+    opened = cv.morphologyEx(
+        raw, cv.MORPH_OPEN, cv.getStructuringElement(cv.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    )
+    _, connected, counts, _ = cv.connectedComponentsWithStats(opened)
+    support = np.bincount(connected[seed > 0], minlength=len(counts))
+    long = counts[:, 2:4].max(axis=1) >= max(s.minimum, 8 * r)
+    dense = (support >= max(80, mode * 6)) & (support >= 0.16 * counts[:, 4])
+    keep = long & dense
+    keep[0] = False
+    if not keep.any():
+        return None
+    strip = keep.astype(np.uint8)[connected] * 255
+    if s.denoise:
+        # Narrow the band using an observed radius to improve the position
+        # of the skeleton at intersections. Do not split a thin branch.
+        d = cv.distanceTransform(strip, cv.DIST_L2, 5)
+        radius = min(32, max(1, round(float(np.percentile(d[strip > 0], 70))) - 1))
+        eroded = cv.erode(strip, cv.getStructuringElement(cv.MORPH_ELLIPSE, (radius * 2 + 1, radius * 2 + 1)))
+        if (
+            cv.countNonZero(eroded) > 0.15 * cv.countNonZero(strip)
+            and cv.connectedComponents(eroded)[0] == keep.sum() + 1
+        ):
+            strip = eroded
+    return strip
 
 
 def read_file(data, s):
@@ -373,7 +554,7 @@ def masks(img, vec, s):
         return result
 
     def local():
-        adapt = cv.adaptiveThreshold(gray, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY_INV, 61, 21)
+        adapt = cv.adaptiveThreshold(gray, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY_INV, 101, 18)
         if s.color:
             return clean(adapt & dark)
         roi_gray = gray[region > 0] if s.roi else gray
@@ -381,7 +562,12 @@ def masks(img, vec, s):
         ceiling = cv.inRange(gray, 0, min(245, round(cutoff)))
         if s.roi:
             ceiling &= region
-        return hybrid(adapt & ceiling, s.minimum, s.width)
+        main = hybrid(adapt & ceiling, s.minimum, s.width)
+        if s.denoise and s.width >= 3:
+            core = cv.morphologyEx(main, cv.MORPH_OPEN, cv.getStructuringElement(cv.MORPH_ELLIPSE, (7, 7)))
+            if cv.countNonZero(core) > 0.65 * cv.countNonZero(main):
+                main &= cv.dilate(core, None, iterations=10)
+        return main
 
     def strong():
         if s.color:
@@ -405,6 +591,23 @@ def masks(img, vec, s):
         # A largely one-pixel-wide drawing needs antialiasing fringes.
         if cv.countNonZero(inner) < 0.06 * cv.countNonZero(a):
             a = contrast(0.26)
+            if s.denoise:
+                # Include antialiased borders only near a concentration of
+                # very dark pixels. Preserve faint lines when the seeds are sparse.
+                size = 17
+                freq = cv.boxFilter(contrast(0.11), cv.CV_32F, (size, size), normalize=False)
+                active = cv.inRange(freq, 255 * size * 0.20, 1e9) & a
+                for _ in range(2):
+                    active = cv.dilate(active, None) & a
+                before = cv.connectedComponentsWithStats(a)[2][1:, 2:4].max(initial=0)
+                after = cv.connectedComponentsWithStats(active)[2][1:, 2:4].max(initial=0)
+                if after > 0.80 * before:
+                    a = active
+        elif s.denoise and lo < 85:
+            # Where the main line is thick enough, avoid lighter wall outlines.
+            candidate = contrast(0.12)
+            if cv.countNonZero(candidate) > 0.65 * cv.countNonZero(a):
+                a = candidate
         _, lab, stats, _ = cv.connectedComponentsWithStats(a)
         span = stats[:, 2:4].max(axis=1)
         keep = span >= max(s.minimum, min(sample.shape) * 0.15 if not s.roi else s.minimum)
@@ -430,13 +633,30 @@ def masks(img, vec, s):
         "hybrid": multi,
         "contrast": strong,
         "repeats": lambda: suppress_repeats(dark, s),
-        "dashes": lambda: restore_dashes(multi(), s),
+        "dashes": lambda: restore_dashes(multi(), s, clean(dark)),
         "width": lambda: clean(dark),
         "pixel": lambda: dark,
         "hough": hough,
         "adaptive": local,
         "color": chroma,
     }
+
+    def grating():
+        # At high resolution the bars of a grate are individually wide
+        # enough to introduce spurious small forks at rail crossings.
+        # Look for closed cells at the working scale first. Fall back to
+        # native resolution for genuinely fine cells that vanished.
+        scale = 1800 / max(dark.shape)
+        if scale < 0.9 and min(dark.shape) * scale >= 12:
+            sample = gray if not s.color and not s.roi else 255 - dark
+            resized = cv.resize(sample, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA)
+            reduced = cv.inRange(resized, 0, s.threshold if sample is gray else 127)
+            strip = grating_mask(reduced, s)
+            if strip is not None:
+                return strip
+        return grating_mask(dark, s)
+
+    methods["grating"] = grating
     if vec is not None:
         methods["vector"] = lambda: vec
     return methods
@@ -450,7 +670,41 @@ def thin(mask):
     return cv.ximgproc.thinning(cv.copyMakeBorder(mask, 1, 1, 1, 1, cv.BORDER_CONSTANT))[1:-1, 1:-1]
 
 
-def trace(mask, s):
+def clean_ink(mask, s):
+    """Suppress tiny enclosed specks and short protrusions in filtered masks."""
+    if not cv.countNonZero(mask) or cv.countNonZero(mask) > mask.size * 0.55:
+        return mask
+    # Fill only enclosed holes. Never fill exterior gaps between distinct runs.
+    _, labels, stats, _ = cv.connectedComponentsWithStats(~mask, connectivity=4)
+    size = min(10, max(3, round(s.tolerance * 3)))
+    x, y, w, h, area = stats.T
+    holes = (
+        (x > 0)
+        & (y > 0)
+        & (x + w < mask.shape[1])
+        & (y + h < mask.shape[0])
+        & (w <= size)
+        & (h <= size)
+        & (area <= size * size * 0.6)
+    )
+    holes[0] = False
+    if holes.any():
+        mask = mask | (holes.astype(np.uint8)[labels] * 255)
+    if s.width >= 3:
+        smooth = cv.morphologyEx(mask, cv.MORPH_OPEN, cv.getStructuringElement(cv.MORPH_ELLIPSE, (5, 5)))
+        if cv.countNonZero(smooth) > 0.90 * cv.countNonZero(mask):
+            # Only keep changes that preserve the foreground connectivity of
+            # long lines. Thin lines may connect two large regions.
+            def major(a):
+                stats = cv.connectedComponentsWithStats(a)[2][1:, 2:4]
+                return (stats.max(axis=1) >= s.minimum).sum()
+
+            if major(smooth) <= major(mask):
+                mask = smooth
+    return mask
+
+
+def trace(mask, s, *, denoise=False):
     """Collapse pixel junction clusters, walk every chain including pure rings."""
     if s.gap:
         for axis in [(s.gap + 1, 1), (1, s.gap + 1)]:
@@ -465,7 +719,9 @@ def trace(mask, s):
                 )
                 | mask
             )
-    if mask.sum() == 0:
+    if denoise:
+        mask = clean_ink(mask, s)
+    if cv.countNonZero(mask) == 0:
         return make_graph([], [])
     if cv.countNonZero(mask) > mask.size * 0.55:
         raise ValueError("暗部が多すぎます。白黒反転または色指定を試してください")
@@ -521,6 +777,12 @@ def trace(mask, s):
                     break
                 path.append(b)
                 a, b = b, adj[b][0] if adj[b][1] == a else adj[b][1]
+            if (
+                denoise
+                and (len(adj[p]) == 1 or len(adj[b]) == 1)
+                and len(path) <= min(10, max(5, round(3 * s.tolerance)))
+            ):
+                continue
             if len(path) < max(s.width + 1, 5) and (len(adj[p]) == 1 or len(adj[b]) == 1):
                 continue
             closed = path[0] == path[-1]
@@ -557,11 +819,23 @@ def recommend(results, settings):
     def size(key):
         return len(results.get(key, {}).get("graph", {}).get("edges", []))
 
+    @lru_cache(None)
     def span(key):
         g = results[key]["graph"]
         points = {n["id"]: (n["x"], n["y"]) for n in g["nodes"]}
         return sum(dist(points[e["a"]], points[e["b"]]) for e in g["edges"])
 
+    if (
+        size("grating")
+        and not settings.pdf_styles
+        and size("pixel") > 8 * size("grating")
+        and (
+            not size("hybrid")
+            or span("grating") > 0.35 * span("hybrid")
+            or span("grating") > 0.12 * span("pixel")
+        )
+    ):
+        return "grating", "細かい網目が続く帯を見つけました。側溝の蓋か、独立した配管の網か確認してください。"
     if size("vector") and (settings.pdf_styles or size("vector") >= 0.05 * size("hybrid")):
         return "vector", "PDF の線データを利用できます。線種は解析設定から選べます。"
     if size("color") and (
@@ -571,9 +845,10 @@ def recommend(results, settings):
     ):
         return "color", "彩色された線を検出しました。注記や凡例の混入を確認してください。"
 
-    def main_component(key):
+    @lru_cache(None)
+    def network_extent(key):
         if not size(key):
-            return 0
+            return 0, 0
         g = results[key]["graph"]
         nodes = {n["id"]: (n["x"], n["y"]) for n in g["nodes"]}
         links = {n: [] for n in nodes}
@@ -581,10 +856,12 @@ def recommend(results, settings):
             links[e["a"]].append(e["b"])
             links[e["b"]].append(e["a"])
         best = 0
+        components = 0
         done = set()
         for n in nodes:
             if n in done:
                 continue
+            components += 1
             todo = [n]
             points = []
             while todo:
@@ -596,8 +873,17 @@ def recommend(results, settings):
                 todo.extend(links[k])
             x, y = zip(*points)
             best = max(best, (max(x) - min(x)) * (max(y) - min(y)))
-        return best
+        return best, components
 
+    def main_component(key):
+        return network_extent(key)[0]
+
+    if size("dashes") >= 3 and (
+        size("dashes") >= 4 * max(size("width"), size("contrast"), size("hybrid"), size("adaptive"))
+        or span("dashes")
+        > 4 * max(span(k) if size(k) else 0 for k in ("hybrid", "contrast", "width", "adaptive"))
+    ):
+        return "dashes", "離れた短い線が続いています。破線と別系統の誤接続を確認してください。"
     # Thin ink can disappear when opened. Compare the spatial extent
     # of individual networks, so scattered labels do not outweigh a pipe.
     if size("contrast") and main_component("contrast") > 2.5 * max(
@@ -607,14 +893,52 @@ def recommend(results, settings):
             "contrast",
             "細い連結線が広範囲に続いています。薄い線・短い独立線はほかの手法と比較してください。",
         )
-    if size("dashes") >= 3 and (
-        size("dashes") >= size("hybrid") * 4 or (size("hybrid") and span("dashes") >= 4 * span("hybrid"))
+    if (
+        size("dashes") >= 3
+        and (
+            not size("adaptive")
+            or span("adaptive") <= 1.4 * span("dashes")
+            or main_component("dashes") > main_component("adaptive")
+        )
+        and (
+            size("dashes") >= size("hybrid") * 4 or (size("hybrid") and span("dashes") >= 4 * span("hybrid"))
+        )
     ):
         return (
             "dashes",
             "断続する線が多いため補完結果を表示します。隣接する別系統の誤接続を点検してください。",
         )
-    if size("repeats") and size("hybrid") and span("repeats") < span("hybrid") * 0.85:
+    # If global thresholding sees only scattered dark objects, look for
+    # a spatially coherent network emerging under local thresholding.
+    if (
+        size("adaptive") >= 3
+        and main_component("adaptive")
+        > 3 * max(1, main_component("hybrid"), main_component("contrast"), main_component("width"))
+        and span("adaptive") > 1.45 * max(span(k) if size(k) else 0 for k in ("hybrid", "contrast"))
+    ):
+        return "adaptive", "暗い線だけでは網が分断されます。周辺との濃度差から連続する線を検出しました。"
+
+    # Reject destructive rectangle removal where it shatters the principal
+    # network, while the high-contrast candidate already rejects the clutter.
+    if (
+        size("repeats")
+        and size("contrast")
+        and size("hybrid")
+        and network_extent("repeats")[1] >= max(4, 3 * network_extent("contrast")[1])
+        and main_component("contrast") >= 0.85 * main_component("repeats")
+        and 0.5 * span("contrast") < span("repeats") < 0.85 * span("hybrid")
+    ):
+        return "contrast", "矩形を除くと網が大きく分断されるため、暗く連続する線を優先しました。"
+    if (
+        size("repeats")
+        and size("hybrid")
+        and span("repeats") < span("hybrid") * 0.85
+        and not (
+            size("contrast")
+            and size("repeats") > 2 * size("contrast")
+            and main_component("contrast") >= 0.80 * main_component("repeats")
+        )
+    ):
         return "repeats", "繰り返す矩形を除きました。網目状の配管が消えていないか原図と比較してください。"
     if (
         size("adaptive") >= 3
@@ -622,10 +946,30 @@ def recommend(results, settings):
         and (
             not size("contrast")
             or span("adaptive") > 1.25 * span("contrast")
+            or (
+                not size("hybrid")
+                and size("adaptive") < size("contrast")
+                and main_component("adaptive") >= 0.90 * main_component("contrast")
+            )
             or (size("contrast") > 5 * size("adaptive") and span("adaptive") > 0.40 * span("contrast"))
         )
     ):
         return "adaptive", "周辺との濃度差から薄い線を検出しました。背景の混入を確認してください。"
+    if (
+        size("contrast")
+        and size("hybrid")
+        and size("width")
+        and span("contrast") > 1.015 * span("hybrid")
+        and (
+            (size("contrast") <= 1.12 * size("hybrid") and span("contrast") < 1.15 * span("hybrid"))
+            or (
+                span("contrast") >= 0.87 * span("width")
+                and size("contrast") < 0.80 * size("width")
+                and span("contrast") > 1.15 * span("hybrid")
+            )
+        )
+    ):
+        return "contrast", "線幅が一定でない可能性があります。広い範囲で連続する濃い線を優先しました。"
     if size("contrast") and (
         not size("hybrid")
         or (size("hybrid") > 1.5 * size("contrast") and span("contrast") > 0.35 * span("hybrid"))
@@ -663,10 +1007,25 @@ def analyze(data, settings):
     for key, fn in masks(img, vec, settings).items():
         t = perf_counter()
         try:
-            graph = trace(fn(), settings)
+            mask = fn()
+            if mask is None:
+                continue
+            graph = trace(
+                mask,
+                settings,
+                denoise=settings.denoise
+                and key in {"hybrid", "repeats", "color", "contrast", "adaptive", "dashes", "grating"},
+            )
+            if key == "grating" and mask.shape != img.shape[:2]:
+                # Pixel-center mapping, including rounding of the shorter side.
+                sx, sy = img.shape[1] / mask.shape[1], img.shape[0] / mask.shape[0]
+                for n in graph.nodes:
+                    n.x = round((n.x + 0.5) * sx - 0.5, 4)
+                    n.y = round((n.y + 0.5) * sy - 0.5, 4)
             results[key] = {
                 "graph": graph.model_dump(),
                 "gaps": gaps(graph),
+                "taps": taps(graph),
                 "ms": round(1000 * (perf_counter() - t)),
             }
         except ValueError as exc:

@@ -29,9 +29,7 @@ def test_vector_and_raster_agree():
     assert d["width"] == 1800 and d["height"] == 1200
     assert len(g.nodes) == 47 and len(g.edges) == 50 and len(g.groups) == 16
     assert g.nodes[-1].xy == (1700, 1070)
-    assert sorted(map(len, adjacency(g).values())) == sorted(
-        map(len, adjacency(graph(d, "hybrid")).values())
-    )
+    assert sorted(map(len, adjacency(g).values())) == sorted(map(len, adjacency(graph(d, "hybrid")).values()))
     assert d["results"]["pixel"]["graph"]["edges"] != d["results"]["hybrid"]["graph"]["edges"]
     assert all(not n.outlet and not n.inlet for n in g.nodes)
 
@@ -105,3 +103,31 @@ def test_vector_style_override():
     style = next(k for k in doc["pdfStyles"] if "#181818" in k)
     assert style.endswith("破線") and "vector" not in doc["results"]
     assert len(graph(draw("dashed.pdf", width=19, pdf_styles=[style]), "vector").edges) == 50
+
+
+@pytest.mark.parametrize("file,res", [("grated.pdf", 1800), ("grated.png", 1200), ("grated.png", 1800)])
+def test_grating_collapses_cells_and_preserves_real_loops(file, res):
+    d = draw(file, resolution=res)
+    assert d["recommended"] == "grating"
+    g = graph(d, "grating")
+    adj = adjacency(g)
+    assert sum(len(v) > 2 for v in adj.values()) == 19 and len(g.edges) - len(g.nodes) + 1 == 4
+    assert len(graph(d, "pixel").edges) > 8 * len(g.edges)
+
+
+def test_diagonal_dashes_do_not_change_raw_pixel_drawing():
+    a = np.full((420, 600), 255, np.uint8)
+    for x in range(20, 560, 20):
+        cv.line(a, (x, 20 + x // 2), (x + 10, 25 + x // 2), 0, 4)
+    d = analyze(cv.imencode(".png", a)[1].tobytes(), Settings())
+    assert len(graph(d, "dashes").edges) == 1
+    assert len(graph(d, "pixel").edges) == 0
+
+
+def test_small_void_filter_optional():
+    mask = np.zeros((240, 500), np.uint8)
+    cv.line(mask, (50, 150), (450, 150), 255, 8)
+    for i in [60, 100, 125, 200, 405]:
+        cv.circle(mask, (i, 150), 1, 0, -1)
+    assert len(trace(mask, Settings(), denoise=False).edges) > 1
+    assert len(trace(mask, Settings(), denoise=True).edges) == 1
