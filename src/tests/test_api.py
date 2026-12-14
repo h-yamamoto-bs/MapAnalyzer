@@ -156,3 +156,49 @@ async def test_stroke_examples(client):
     assert response.status_code == 200 and len(response.json()["graph"]["edges"]) >= 40
     for bad in ([], [wall], [pipe] * 33, [{**pipe, "x": 1900}], [{**pipe, "pipe": "false"}]):
         assert (await guide(bad)).status_code == 422
+
+
+async def test_image_inspection_upload_modes_and_cut(client):
+    import json
+
+    data = (await client.get("/api/v1/examples/symbols.jpg", headers=auth)).content
+    inputs = {"file": ("symbols.jpg", data)}
+    result = await client.post("/api/v1/analyze", headers=auth, files=inputs)
+    assert result.status_code == 200 and result.json()["recommended"] == "symbols"
+    graph = result.json()["results"]["symbols"]["graph"]
+    raw = json.dumps(graph)
+    result = await client.post("/api/v1/inspect", headers=auth, files=inputs, data={"graph": raw})
+    assert result.status_code == 200, result.text[:100]
+    report = result.json()
+    assert report["count"] == 4 and len(report["spans"]) == 4
+    files = {**inputs, "graph": ("network.json", raw, "application/json")}
+    result = await client.post("/api/v1/inspect", headers=auth, files=files)
+    assert result.json() == report
+    assert (
+        await client.post("/api/v1/inspect", headers=auth, files=files, data={"minimum": 0})
+    ).status_code == 422
+    assert (await client.post("/api/v1/inspect", files=files)).status_code == 401
+    gap = report["spans"][0]
+    x, y = gap["start"]
+    u, v = gap["end"]
+    op = {"action": "cut", "id": gap["edge"], "x": x, "y": y, "to_x": u, "to_y": v}
+    response = await client.post("/api/v1/edit", headers=auth, json={"graph": graph, "operations": [op]})
+    assert len(response.json()["graph"]["edges"]) == len(graph["edges"]) + 1
+    op["x"] += 4
+    assert (
+        await client.post("/api/v1/edit", headers=auth, json={"graph": graph, "operations": [op]})
+    ).status_code == 422
+
+
+async def test_custom_label_uses_native_pdf_text(client):
+    file = (await client.get("/api/v1/examples/west.pdf", headers=auth)).content
+    response = await client.post(
+        "/api/v1/labels", headers=auth, files={"file": ("map.pdf", file)}, data={"term": "TANK YARD"}
+    )
+    obj = response.json()
+    assert obj["engine"] == "PDF" and len(obj["labels"]) == 1 and obj["labels"][0]["x"] == 1340
+    assert (
+        await client.post(
+            "/api/v1/labels", headers=auth, files={"file": ("map.pdf", file)}, data={"term": "a" * 41}
+        )
+    ).status_code == 422

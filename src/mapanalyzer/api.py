@@ -17,6 +17,7 @@ from .compare import Comparison, Differences, compare
 from .follow import Followed, anchors_type, follow
 from .guide import Guided, extract, marks_type
 from .hydraulic import Scenario, prepare, simulate
+from .inspection import Inspection, inspect
 from .network import Graph, Operation, Record, edit, gaps, taps
 from .ocr import TextSearch, search
 from .schemas import Analysis, Simulation, Updated
@@ -42,7 +43,7 @@ def create_app(token: str, save=None):
         if not creds or not secrets.compare_digest(creds.credentials.encode(), token.encode()):
             raise HTTPException(401, "起動時のトークンを確認してください")
 
-    app = FastAPI(title="MapAnalyzer REST API", version="1.2.0", docs_url=None, redoc_url=None)
+    app = FastAPI(title="MapAnalyzer REST API", version="1.3.0", docs_url=None, redoc_url=None)
 
     @app.middleware("http")
     async def protect(request, call_next):
@@ -53,6 +54,8 @@ def create_app(token: str, save=None):
                 return JSONResponse({"detail": "起動時のトークンを確認してください"}, 401)
             length = request.headers.get("content-length", "")
             max_mb = 256 if save and request.url.path == "/api/v1/save" else 66
+            if request.url.path == "/api/v1/inspect":
+                max_mb = 74  # Up to 64 MiB of drawing plus 8 MiB of graph and multipart headers.
             if not length.isdigit() or len(length) > 12 or int(length) > max_mb * 1024 * 1024:
                 return JSONResponse({"detail": f"リクエストは {max_mb} MiB 以下にしてください"}, 413)
         response = await call_next(request)
@@ -98,6 +101,7 @@ def create_app(token: str, save=None):
             "scan.jpg",
             "grayworks.jpg",
             "repeated.jpg",
+            "symbols.jpg",
             "grayworks-marks.json",
             "repeated-marks.json",
             "dashed.pdf",
@@ -138,9 +142,13 @@ def create_app(token: str, save=None):
         return with_drawing(file, settings, lambda data, s: extract(data, s, points, patterns=patterns))
 
     @app.post("/api/v1/labels", dependencies=deps, response_model=TextSearch)
-    def labels(file: Annotated[UploadFile, File()], settings: Annotated[str, Form()] = "{}"):
+    def labels(
+        file: Annotated[UploadFile, File()],
+        settings: Annotated[str, Form()] = "{}",
+        term: Annotated[str, Form(max_length=40)] = "",
+    ):
         """Find discharge annotations locally, without changing graph roles."""
-        return with_drawing(file, settings, search)
+        return with_drawing(file, settings, lambda data, s: search(data, s, term))
 
     @app.post("/api/v1/follow", dependencies=deps, response_model=Followed)
     def follow_plan(
@@ -151,6 +159,21 @@ def create_app(token: str, save=None):
         """Preview centerline between 2–12 anchors. Use a JSON array of [x, y] pairs in analysis pixels."""
         points = anchors_type.validate_json(anchors)
         return with_drawing(file, settings, lambda data, s: follow(data, s, points))
+
+    @app.post("/api/v1/inspect", dependencies=deps, response_model=Inspection)
+    def check_ink(
+        file: Annotated[UploadFile, File()],
+        graph: Annotated[UploadFile | str, File()],
+        settings: Annotated[str, Form()] = "{}",
+        radius: Annotated[int, Form(ge=0, le=20)] = 2,
+        minimum: Annotated[int, Form(ge=1, le=1000)] = 7,
+    ):
+        """Check edited pipes against the drawing. Send graph as a JSON file or a small form string."""
+        value = graph if isinstance(graph, str) else graph.file.read(8 * 1024 * 1024 + 1)
+        if len(value) > 8 * 1024 * 1024:
+            raise ValueError("配管網は8 MiBまでです")
+        network = Graph.model_validate_json(value)
+        return with_drawing(file, settings, lambda data, s: inspect(data, s, network, radius, minimum))
 
     def with_drawing(file, settings, process):
         opts = Settings.model_validate_json(settings)

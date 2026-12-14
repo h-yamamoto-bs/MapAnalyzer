@@ -1627,3 +1627,39 @@ dialog.diagnosis::backdrop {
   height: 26px;
   padding: 0 4px;
 }
+
+.inspection {
+  margin-top: 16px;
+  border-block: 1px solid var(--line);
+  padding: 12px 0;
+}
+.inspection summary {
+  color: var(--teal);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.inspection input[type='number'] {
+  width: 77px;
+}
+.inspection form label,
+.inspection .repair-preview label {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.inspection .repair-preview label {
+  display: block;
+  margin-top: 8px;
+}
+.inspection .repairs-bar {
+  flex-wrap: wrap;
+}
+.inspection select {
+  width: auto;
+  max-width: 217px;
+}
+.outlet-term input {
+  width: 16em;
+  flex: 1 1 auto;
+  min-width: 120px;
+}

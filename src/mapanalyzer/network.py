@@ -337,6 +337,7 @@ class Operation(Record):
         "connect",
         "move",
         "split",
+        "cut",
         "extend",
         "insert",
         "route",
@@ -533,6 +534,27 @@ def edit(graph, ops):
             case "move":
                 ns[i].x = op.x
                 ns[i].y = op.y
+            case "cut":
+                # Keep both outer pieces and all original hydraulic parameters.
+                # Reject stale measurements if an endpoint has moved off axis.
+                e = es[i]
+                a, b = ns[e.a].xy, ns[e.b].xy
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                cuts = []
+                for x, y in ((op.x, op.y), (op.to_x, op.to_y)):
+                    if x is None or y is None:
+                        raise ValueError("切り離す範囲の両端が必要です")
+                    t = ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)
+                    p = (a[0] + t * dx, a[1] + t * dy)
+                    if not 0 < t < 1 or dist(p, (x, y)) > 0.05 or min(dist(a, p), dist(b, p)) < 0.999:
+                        raise ValueError("区間の両端から1 px以上内側の2点を指定してください")
+                    cuts.append((t, p))
+                (_, left), (_, right) = sorted(cuts)
+                if dist(left, right) < 0.999:
+                    raise ValueError("切り離す長さは1 px以上必要です")
+                connect(add(*right), e.b, e.group, e)
+                e.b = add(*left)
+                e.manual = True
             case "new":
                 add(op.x, op.y)
             case "connect":

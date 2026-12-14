@@ -104,6 +104,39 @@ def guided_tables():
     )
 
 
+def symbol_tables():
+    styles = {
+        "header": "直交する管と矢印",
+        "oblique": "傾いた枝管",
+        "copy": "ぼけと複写汚れ",
+        "overpass": "記号のない立体交差",
+        "hollow": "黒丸と白抜きの混在",
+        "missing": "節点記号の一部を削除",
+        "covered": "3区間の途中を白で隠す",
+    }
+    modes = {
+        "pixel": "連続ピクセル",
+        "prior": "節点記号の手法を除外して自動選択",
+        "symbols": "節点記号の接続に固定",
+        "initial": "全手法から自動選択",
+    }
+    groups = defaultdict(list)
+    with (ROOT / "accuracy-symbols.csv").open(encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            groups[row["style"], row["mode"]].append(row)
+    assert set(groups) == {(style, mode) for style in styles for mode in modes}
+    seeds = set(range(412078935, 412078955))
+    for rows in groups.values():
+        assert len(rows) == len(seeds) and {int(r["seed"]) for r in rows} == seeds
+    print("\n### 節点記号を含む系統図\n")
+    table([(label, groups[k, "initial"]) for k, label in styles.items()], "初期選択の内訳（各20枚）")
+    print()
+    table(
+        [(label, [r for style in styles for r in groups[style, key]]) for key, label in modes.items()],
+        "系統図140枚の平均",
+    )
+
+
 def main():
     rows = inputs("accuracy.csv")
     initial = [r for r in rows if r["initial"] == "1"]
@@ -122,7 +155,7 @@ def main():
     for k in METHODS:
         assert len(by_method[k]) == len(initial)
     print(
-        "各行は該当する線種がない図面や抽出ゼロの図面を含みます。専門の手法を対象外の図面にも適用した成績です。格子蓋の中心線、中間濃度とPDFベクターは条件付きで出る手法のため、固定手法の表に含めません。"
+        "各行は該当する線種がない図面や抽出ゼロの図面を含みます。専門の手法を対象外の図面にも適用した成績です。格子蓋の中心線、中間濃度、節点記号とPDFベクターは条件付きで出る手法のため、固定手法の表に含めません。"
     )
     repairs = inputs("accuracy-repairs.csv")
     assert {r["case"] for r in repairs} == {r["case"] for r in initial}
@@ -150,6 +183,7 @@ def main():
             f"- {title}の最小値は `{worst['case']}` の{percentage([worst], k)}です。初期手法は{METHODS.get(worst['method'], worst['method'])}でした。"
         )
     guided_tables()
+    symbol_tables()
 
 
 if __name__ == "__main__":

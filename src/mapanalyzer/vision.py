@@ -16,7 +16,8 @@ from PIL import Image, ImageOps
 from pydantic import Field
 from pypdfium2 import raw
 
-from .network import Record, gaps, make_graph, taps
+from .network import Graph, Record, gaps, make_graph, taps
+from .symbols import symbols
 from .tones import midtones
 from .words import OUTLET_WORDS
 
@@ -123,13 +124,13 @@ def vectors(page, bitmap, scale, s, styles):
     return mask if found else None
 
 
-def outlet_labels(page, bitmap):
+def outlet_labels(page, bitmap, words=OUTLET_WORDS):
     """Only text with real coordinates, never infer discharge from colour."""
     text = page.get_textpage()
     conv = bitmap.get_posconv(page)
     labels = []
     indices = set()
-    for word in OUTLET_WORDS:
+    for word in words:
         search = text.search(word)
         while len(labels) < 80 and (match := search.get_next()):
             i, count = match
@@ -473,7 +474,7 @@ def grating_mask(mask, s):
     return strip
 
 
-def read_file(data, s):
+def read_file(data, s, *, words=OUTLET_WORDS):
     warnings = []
     vec = None
     labels = []
@@ -488,7 +489,7 @@ def read_file(data, s):
             bitmap = page.render(scale=scale)
             img = bitmap.to_numpy().copy()
             try:
-                labels = outlet_labels(page, bitmap)
+                labels = outlet_labels(page, bitmap, words)
             except (pdf.PdfiumError, ValueError, TypeError, OverflowError, IndexError, cv.error):
                 warnings.append("PDF の放流口ラベルを取得できませんでした")
             try:
@@ -514,7 +515,8 @@ def read_file(data, s):
     return img, vec, pages, warnings, labels, dict(sorted(styles.items(), key=lambda p: -p[1])[:150])
 
 
-def masks(img, vec, s):
+def detectors(img, vec, s):
+    """Return lazy candidates. Most yield a mask, symbol inference yields a graph."""
     gray = cv.cvtColor(img, cv.COLOR_BGR2GRAY)
     if s.invert:
         gray = 255 - gray
@@ -642,6 +644,7 @@ def masks(img, vec, s):
         "hough": hough,
         "adaptive": local,
         "midtones": lambda: midtones(img, gray, s),
+        "symbols": lambda: symbols(dark, s, gray),
         "color": chroma,
     }
 
@@ -842,6 +845,16 @@ def recommend(results, settings):
         return "grating", "細かい網目が続く帯を見つけました。側溝の蓋か、独立した配管の網か確認してください。"
     if size("vector") and (settings.pdf_styles or size("vector") >= 0.05 * size("hybrid")):
         return "vector", "PDF の線データを利用できます。線種は解析設定から選べます。"
+    if (
+        size("symbols") >= 3
+        and not settings.color
+        and (not size("hybrid") or span("symbols") >= 0.18 * span("hybrid"))
+        and (not size("color") or span("symbols") >= 0.7 * span("color"))
+    ):
+        return (
+            "symbols",
+            "節点記号の間で直線を検出しました。記号付近の空白を補います。記号のない交差は接続しません。",
+        )
     if size("color") and (
         settings.color
         or size("color") > 2 * size("width")
@@ -1020,18 +1033,31 @@ def recommend(results, settings):
 def analyze(data, settings):
     img, vec, pages, warnings, labels, styles = read_file(data, settings)
     results = {}
-    for key, fn in masks(img, vec, settings).items():
+    for key, fn in detectors(img, vec, settings).items():
         t = perf_counter()
         try:
             mask = fn()
             if mask is None:
                 continue
-            graph = trace(
-                mask,
-                settings,
-                denoise=settings.denoise
-                and key
-                in {"hybrid", "repeats", "color", "contrast", "adaptive", "midtones", "dashes", "grating"},
+            graph = (
+                mask
+                if isinstance(mask, Graph)
+                else trace(
+                    mask,
+                    settings,
+                    denoise=settings.denoise
+                    and key
+                    in {
+                        "hybrid",
+                        "repeats",
+                        "color",
+                        "contrast",
+                        "adaptive",
+                        "midtones",
+                        "dashes",
+                        "grating",
+                    },
+                )
             )
             if key == "grating" and mask.shape != img.shape[:2]:
                 # Pixel-center mapping, including rounding of the shorter side.

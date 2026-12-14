@@ -32,6 +32,7 @@ import {
 } from './core'
 import { Icon } from './Plan'
 import { Repairs } from './Repairs'
+import { Inspection } from './Inspection'
 export function Open() {
   const file = useRef<HTMLInputElement>(null)
   return (
@@ -264,11 +265,13 @@ function Issues() {
       Math.min(b.x, b.y, doc!.width - b.x, doc!.height - b.y),
   )
   const [message, report] = useState('')
+  const [term, keyword] = useState('')
   const recognize = () =>
     task('放流口の文字を端末内で検索中', async () => {
       const fd = new FormData()
       fd.set('file', get().file!)
       fd.set('settings', JSON.stringify(doc!.settings))
+      if (term.trim()) fd.set('term', term.trim())
       const result: {
         labels: { x: number; y: number; label: string }[]
         engine: string
@@ -277,16 +280,14 @@ function Issues() {
       } = await (await api('labels', fd)).json()
       const labels = doc!.outletLabels.slice()
       for (const label of result.labels) {
-        if (!labels.some((n) => Math.hypot(n.x - label.x, n.y - label.y) < 18))
+        if (!labels.some((n) => n.label === label.label && Math.hypot(n.x - label.x, n.y - label.y) < 18))
           labels.push({ ...label, source: result.engine })
       }
       if (labels.length > doc!.outletLabels.length)
         set({ doc: { ...doc!, outletLabels: labels }, dirty: true })
       report(
         result.engine +
-          '（' +
-          result.languages.join('、') +
-          '）' +
+          (result.languages.length ? '（' + result.languages.join('、') + '）' : '') +
           (result.enhanced ? ' 画像補正済み' : '') +
           '　検出 ' +
           result.labels.length +
@@ -374,6 +375,7 @@ function Issues() {
           </button>
         ))}
       </div>
+      <Inspection />
       <Repairs m={m} focus={focus} />
       <h3>Ｔ字に延長できる端点 ・ {taps.length} 件</h3>
       {taps.length > 0 && (
@@ -413,9 +415,28 @@ function Issues() {
         </>
       )}
       <h3>放流口 ・ {m.outlets.length} 点</h3>
-      <button className="wide" onClick={recognize}>
-        画像の文字から放流口を探す
-      </button>
+      <form
+        className="row outlet-term"
+        onSubmit={(e) => {
+          e.preventDefault()
+          recognize()
+        }}
+      >
+        <input
+          aria-label="放流口の検索語"
+          value={term}
+          maxLength={40}
+          placeholder="独自の表記を指定（任意）"
+          onChange={(e) => {
+            keyword(e.target.value)
+            report('')
+          }}
+        />
+        <button>{term.trim() ? '指定した文字を探す' : '画像の文字から放流口を探す'}</button>
+      </form>
+      <p>
+        空欄では「最終放流口」「OUTFALL」「OUT1」などを検索します。独自の表記は部分一致でPDFの文字を検索し、見つからないときは画像を読み取ります。
+      </p>
       <p>端末内で文字を読み取ります。文字の近くにある端点は候補です。原図と照合してから指定してください。</p>
       {message && <p role="status">{message}</p>}
       {candidates}
@@ -432,7 +453,7 @@ function Issues() {
         ))}
       </div>
       <h3>四方向の交点 ・ {cross.length} 点</h3>
-      <p>初期状態は接続です。立体交差なら点を選んで「交差する管を分離」を使います。</p>
+      <p>ここに表示する交点は接続されています。立体交差なら点を選んで「交差する管を分離」を使います。</p>
       <div className="chips">
         {cross.slice(0, 100).map((n) => (
           <button key={n.id} onClick={() => focus(n.id)}>
@@ -579,7 +600,7 @@ function Help() {
         Z。手法を切り替えると編集履歴はリセットされ、各結果は保持されます。
       </p>
       <p>
-        交点は接続として抽出します。交差のみなら四方向の点を選択して分離してください。手描きの線が他の線を横切るだけでは接続しません。線の途中をクリックして描き始めるか描き終えると、接続点が自動で追加されます。
+        「節点記号の接続」は記号のない交差を接続しません。画素をたどる手法は交点を接続として抽出します。交差のみなら四方向の点を選択して分離してください。手描きの線が他の線を横切るだけでは接続しません。線の途中をクリックして描き始めるか描き終えると、接続点が自動で追加されます。
       </p>
       <h3>3　実寸と流入・放流を設定する</h3>
       <p>
@@ -588,7 +609,7 @@ function Help() {
         0.1 m/px、内径 300 mm です。仮定を含む試算です。実施設の設計判断には実測と校正が必要です。
       </p>
       <p>
-        「接続チェック」で断線候補やＴ字延長を確認します。検索距離を調整し、複数の断線をチェックしてまとめて接続できます。必要に応じて画像の文字から放流口の候補を探します。別系統の端点は選択後に「補修候補から除外」で外せます。3D画面の「計算診断」で体積収支や節点ごとの結果を確認できます。
+        「接続チェック」で断線候補やＴ字延長を確認します。「接続済みの区間を原図と照合」では、原図に線がない部分を拡大し、誤ってつながった区間の途中を切り離せます。検索距離を調整し、複数の断線をチェックしてまとめて接続できます。必要に応じて画像の文字から放流口の候補を探します。別系統の端点は選択後に「補修候補から除外」で外せます。3D画面の「計算診断」で体積収支や節点ごとの結果を確認できます。
       </p>
       <h3>4　保存する</h3>
       <p>

@@ -29,12 +29,13 @@ curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
 | メソッド | パス | 内容 |
 | --- | --- | --- |
 | GET | `/health` | 起動確認 |
-| GET | `/examples/{name}` | 同梱図面12種と見本用JSON 2種 |
+| GET | `/examples/{name}` | 同梱図面13種と見本用JSON 2種 |
 | GET | `/settings` | 解析設定のJSON Schema |
 | POST | `/analyze` | multipartのfileと任意のsettings（JSON文字列） |
 | POST | `/guide` | file、settings、排水管と除外線のmarks、任意のpatternsで見本抽出 |
-| POST | `/labels` | multipartのfileとsettingsで放流口の文字を端末内で検索 |
+| POST | `/labels` | file、settings、任意のtermで放流口の文字を端末内で検索 |
 | POST | `/follow` | file、settings、指定点anchorsで原図に沿った経路を提案 |
+| POST | `/inspect` | file、settings、graphを重ねて、配管に沿った原図上の空白を取得 |
 | POST | `/compare` | 2つの配管網の中心線の重複長と差分区間を計算 |
 | POST | `/edit` | graph、operations、任意のgapLimitをJSONで送る |
 | POST | `/simulate` | graphと計算条件から時系列結果を得る |
@@ -49,6 +50,8 @@ curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
 結果の `image` はPNGデータURLです。`results[recommended].graph` が初期表示の配管網です。各方式はgraph、gaps、taps、処理時間msを返します。`vector` は対象パスがあるPDFでのみ返します。極端に密な線などで特定手法を省いた場合はwarningsを参照します。`outletLabels` は座標のあるPDF文字の候補です。APIが放流口・流入点を勝手に確定することはありません。
 
 `denoise` は既定でtrueです。一部の画像系手法で微小な穴と短い突起を除去します。`pixel` と `vector` には適用しません。`midtones` は白黒の図面に広域の中間濃度の線がある場合、`grating` は側溝の帯状の網目を検出した場合に追加されます。`pdf_styles` を指定すると、その線種のPDFベクター抽出を優先します。
+
+`symbols` は同じ大きさの節点記号とその間を通る直線から作った配管網です。近くの空白を補う場合があり、記号のない交差では管を分離します。記号がない枝や曲がりは欠ける場合があります。単に候補があることは記号の意味が正しいことを保証しません。
 
 ## 見本から抽出
 
@@ -74,6 +77,7 @@ curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
 `/labels` と `/follow` は `/analyze` と同じファイル形式です。元ファイルと、解析時に使ったsettingsをそのまま渡してください。座標は描画後のページの左上を原点とします。どちらの操作も配管網を変更しません。
 
 - `POST /labels` は `{engine,languages,labels,enhanced}` を返します。labelsは `{label,x,y}` の配列で、放流口に関係する語とその位置を含みます。設定のroi内を検索します。候補ゼロの場合はコントラストを補正して再試行し、enhancedがtrueになります。使用可能な文字認識環境がない場合は422です。
+- `/labels` で `term` を省略すると画像から「最終放流口」や「OUT1」などの語を検出します。図面固有の表記を探す場合は `term` に40文字以内の検索語を1つ指定します。PDFの文字に部分一致があれば `engine="PDF"`、`languages=[]` で返し、一致しなければOCRを使います。画像では全角・半角などの表記を正規化し、空白を除いた大文字で照合します。正規表現は使えません。
 - `POST /follow` は `anchors` にJSON文字列で2〜12個の `[x,y]` を渡します。指定点間の原図の濃さ・線幅・指定色を基に線をたどります。roiの外側も追跡でき、途中の指定点を通ります。返る `points` を確認したら `/edit` に `{"action":"route","points":[[1040,898],[1069,898]],"snap":4}` の形で渡します。
 - `length` は折れ線長、`unsupported` は付近に線が見えない長さです。単位はpxです。`blanks` は空白区間のうち長い順に最大500件の `{start,end,pixels}` です。画像縮小を使った場合は `downsampled=true` です。原図との一致度は配管である確率を示しません。
 
@@ -82,6 +86,25 @@ curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
   -F 'file=@examples/break.pdf' -F 'anchors=[[1040,898],[1069,898]]' \
   http://127.0.0.1:8765/api/v1/follow
 ```
+
+## 接続済みの線を原図と照合
+
+`POST /inspect` に元ファイル、解析に使った `settings`、編集後の `graph` をmultipartで渡します。`graph` はJSONファイル（8 MiBまで）、または小さなJSON文字列です。ファイルを2つ送れるよう、この操作ではリクエスト全体の上限を74 MiBとしています。図面64 MiBの上限は共通です。
+
+```sh
+curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
+  -F 'file=@examples/symbols.jpg' http://127.0.0.1:8765/api/v1/analyze > symbols.json
+python3 -c 'import json; a=json.load(open("symbols.json")); print(json.dumps(a["results"]["symbols"]["graph"]))' > network.json
+curl --fail -H "Authorization: Bearer $MAPANALYZER_TOKEN" \
+  -F 'file=@examples/symbols.jpg' -F 'graph=@network.json;type=application/json' \
+  -F 'radius=2' -F 'minimum=7' http://127.0.0.1:8765/api/v1/inspect
+```
+
+- `radius` は近くに線があると扱う許容幅（0〜20 px、既定2）、`minimum` は一覧に出す最小空白長（1〜1000 px、既定7）です。1 px以下の間隔で各区間を標本化します。手動で加えた線も含め全区間が対象です。総延長は800万pxまでです。
+- `length` は総延長、`unsupported` はインクが見つからない部分の合計です。どちらもpxで、短い空白も集計します。`count` は最小空白長以上の件数、`spans` は長い順に最大200件です。範囲は区間ごとに区切ります。
+- `spans` の各要素は `{edge,start,end,pixels,interior}` です。`start` と `end` は図面上の `[x,y]` です。両端から1 px以上離れていれば `interior=true` となり、確認後に `cut` で切り離せます。
+- 色指定時は指定色との距離、それ以外は明度と周囲との濃度差を使います。文字・壁・記号もインクとして数えます。破線、かすれ、文字の重なりを確認してから編集してください。
+
 
 ## 図面間の比較
 
@@ -113,6 +136,7 @@ IDは表示上の番号から1を引いた整数です。削除後は連番と�
 | new / move | x,y。moveはidで対象点を指定 |
 | connect | 起点id、終点otherまたは新しい点のx,y、任意のgroup。otherが−1なら直前に作った最大IDの点 |
 | split | 区間idとx,y。区間へ垂直に投影して分割 |
+| cut | 区間idとx,y、to_x,to_y。区間内の2点の間だけ取り除き、両側のライン、内径と閉塞状態を維持。各点は両端から1 px以上内側、互いに1 px以上離す |
 | ignoreRepair | 点idについて断線とＴ字延長の候補からの除外を切り替える。明示的な手動接続は可能 |
 | extend | 端点idから区間otherをＴ字に分割して延長し、元の両側の管径と所属を維持 |
 | insert | x,yからto_x,to_yまでを追加。両端をsnap以内の点や区間に接続。任意のgroup、diameter、closed |

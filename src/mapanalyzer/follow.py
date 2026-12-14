@@ -29,12 +29,14 @@ class Followed(Record):
     downsampled: bool
 
 
-def features(img, s):
+def ink_features(img, s, *, need_strength=True):
     if s.color:
         delta = np.array(list(bytes.fromhex(s.color[1:]))[::-1], np.float32)
         difference = img.astype(np.float32) - delta
         rgb = np.sqrt(np.sum(difference * difference, axis=2))
         ink = np.uint8(rgb <= s.color_range)
+        if not need_strength:
+            return ink, None
         strength = np.maximum(0, 1 - rgb / (s.color_range * 1.6))
     else:
         gray = cv.cvtColor(img, cv.COLOR_BGR2GRAY)
@@ -45,9 +47,16 @@ def features(img, s):
         background = cv.morphologyEx(gray, cv.MORPH_CLOSE, np.ones((width, width), np.uint8))
         contrast = cv.subtract(background, gray)
         ink = np.uint8((gray <= s.threshold) | (contrast >= 22))
+        if not need_strength:
+            return ink, None
         strength = np.maximum(
             (255 - gray).astype(np.float32) / 255, np.minimum(1, contrast.astype(np.float32) / 110)
         )
+    return ink, strength
+
+
+def features(img, s):
+    ink, strength = ink_features(img, s)
     # Prefer the center of a stroke to its two edges. Keep a nonzero travel
     # cost even in solid black in order to discourage large detours.
     depth = cv.distanceTransform(ink, cv.DIST_L2, 5)

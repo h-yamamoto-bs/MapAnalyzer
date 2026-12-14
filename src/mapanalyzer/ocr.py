@@ -17,7 +17,7 @@ from .schemas import Label
 from .vision import read_file
 from .words import OUTLET_WORDS
 
-terms = re.compile("|".join(map(re.escape, OUTLET_WORDS)))
+terms = re.compile("|".join(map(re.escape, OUTLET_WORDS)) + r"|(?<![A-Z])OUT[-_]?\d{1,4}(?!\d)")
 
 
 def normalized(text):
@@ -41,7 +41,7 @@ def run(args, png):
     return r.stdout.decode("utf-8", errors="replace")
 
 
-def rows(tsv, w, h):
+def rows(tsv, w, h, pattern=terms):
     # Tesseract often separates Japanese into several adjacent tokens.
     grouped = defaultdict(list)
     for line in tsv.splitlines():
@@ -63,14 +63,14 @@ def rows(tsv, w, h):
                 owners.append(i)
             chars.append(token)
             owners.extend([i] * len(token))
-        for match in terms.finditer("".join(chars)):
+        for match in pattern.finditer("".join(chars)):
             group = tokens[owners[match.start()] : owners[match.end() - 1] + 1]
             x = (min(t[1] for t in group) + max(t[3] for t in group)) / (2 * w)
             y = (min(t[2] for t in group) + max(t[4] for t in group)) / (2 * h)
             yield match.group(), x, y
 
 
-def tesseract(png, w, h, single_line=False):
+def tesseract(png, w, h, single_line=False, pattern=terms):
     exe = shutil.which("tesseract")
     if not exe:
         raise ValueError(
@@ -96,30 +96,38 @@ def tesseract(png, w, h, single_line=False):
         ],
         png,
     )
-    return "Tesseract", languages, rows(report, w, h)
+    return "Tesseract", languages, rows(report, w, h, pattern)
 
 
-def matches(lines, origin, size):
+def matches(lines, origin, size, pattern=terms):
     found = []
     for text, x, y in lines:
         name = normalized(text)
-        tag = next((word for word in OUTLET_WORDS if word in name), None)
-        if not tag or not (0 <= x <= 1 and 0 <= y <= 1):
+        hit = pattern.search(name)
+        if not hit or not (0 <= x <= 1 and 0 <= y <= 1):
             continue
         pos = (round(origin[0] + x * size[0], 2), round(origin[1] + y * size[1], 2))
         if any(dist(pos, (l.x, l.y)) < 18 for l in found):
             continue
-        found.append(Label(x=pos[0], y=pos[1], label=tag))
+        found.append(Label(x=pos[0], y=pos[1], label=hit.group()))
         if len(found) >= 80:
             break
     return found
 
 
-def search(data, s):
-    image = read_file(data, s)[0]
+def search(data, s, term=""):
+    term = term.strip()
+    if any(not c.isprintable() for c in term) or len(term) > 40:
+        raise ValueError("検索語は40文字以内の表示可能な文字で指定してください")
+    pattern = re.compile(re.escape(normalized(term))) if term else terms
+    image, _, _, _, native, _ = read_file(data, s, words=(term,) if term else OUTLET_WORDS)
     x, y, w, h = s.roi or (0, 0, image.shape[1], image.shape[0])
     if x < 0 or y < 0 or w < 12 or h < 12 or x + w > image.shape[1] or y + h > image.shape[0]:
         raise ValueError("文字認識の範囲を確認してください")
+    if term:
+        hits = [label for label in native if x <= label["x"] < x + w and y <= label["y"] < y + h]
+        if hits:
+            return TextSearch(engine="PDF", languages=[], labels=hits)
     patch = image[y : y + h, x : x + w]
     if s.invert:
         patch = 255 - patch
@@ -148,13 +156,16 @@ def search(data, s):
                     origin = x + i * w / pw, y + j * h / ph
                     size = patch.shape[1] * w / pw, patch.shape[0] * h / ph
                     single_line = True
-        engine, languages, lines = recognize(patch, single_line)
-        labels = matches(lines, origin, size)
+        if term:
+            engine, languages, lines = recognize(patch, single_line, pattern)
+        else:
+            engine, languages, lines = recognize(patch, single_line)
+        labels = matches(lines, origin, size, pattern)
         if labels or enhance:
             return TextSearch(engine=engine, languages=languages, labels=labels, enhanced=enhance)
 
 
-def recognize(patch, single_line=False):
+def recognize(patch, single_line=False, pattern=terms):
     png = cv.imencode(".png", patch)[1].tobytes()
     if sys.platform == "darwin" and not single_line:
         worker = Path(__file__).with_name("apple_text.py")
@@ -164,7 +175,7 @@ def recognize(patch, single_line=False):
         except (ValueError, TypeError):
             if not shutil.which("tesseract"):
                 raise
-            engine, languages, lines = tesseract(png, patch.shape[1], patch.shape[0])
+            engine, languages, lines = tesseract(png, patch.shape[1], patch.shape[0], pattern=pattern)
     else:
-        engine, languages, lines = tesseract(png, patch.shape[1], patch.shape[0], single_line)
+        engine, languages, lines = tesseract(png, patch.shape[1], patch.shape[0], single_line, pattern)
     return engine, languages, lines

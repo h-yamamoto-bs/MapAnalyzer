@@ -87,3 +87,15 @@ def test_japanese_vision():
     if "ja-JP" not in result.languages:
         pytest.skip("No Japanese Vision language")
     assert any(n.label.endswith("放流口") and 400 < n.x < 560 and 300 < n.y < 370 for n in result.labels)
+
+
+def test_numbered_outlets_and_custom_literal(monkeypatch):
+    words = [("Out1", 0.1, 0.5), ("LAYOUT3", 0.25, 0.5), ("OUT-012", 0.6, 0.5), ("Out_3", 0.72, 0.5)]
+    assert [m.label for m in matches(words, (0, 0), (1000, 1200))] == ["OUT1", "OUT-012", "OUT_3"]
+
+    def read(patch, single_line, pattern):
+        return "local", ["jpn"], [("放流[１]", 0.22, 0.5), ("放流1", 0.62, 0.5)]
+
+    monkeypatch.setattr("mapanalyzer.ocr.recognize", read)
+    labels = search((EX / "west.png").read_bytes(), Settings(), term="放流[1]").labels
+    assert len(labels) == 1 and labels[0].label == "放流[1]"
