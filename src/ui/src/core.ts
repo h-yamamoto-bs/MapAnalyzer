@@ -619,6 +619,20 @@ export async function load(source: string | File, opts: Settings = settings, rer
           tolerance: Math.min(20, Math.max(1, Math.round(old.guidance.tolerance * sx))),
         }
       }
+      if (rerun && old && old.settings.page === opts.page) {
+        const basis = before ?? old.results[get().method]
+        const isPDF =
+          file.type === 'application/pdf' ||
+          file.name.toLowerCase().endsWith('.pdf') ||
+          Object.keys(old.pdfStyles).length > 0
+        const ratio = isPDF
+          ? old.settings.resolution / opts.resolution
+          : Math.max(old.width, old.height) / Math.max(doc.width, doc.height)
+        const scale = basis.graph.scale * ratio
+        if (!Number.isFinite(scale) || scale < 0.00001 || scale > 10000)
+          throw Error('換算後の縮尺が範囲外です。長辺の上限または縮尺を確認してください。')
+        for (const r of Object.values(doc.results)) r.graph.scale = scale
+      }
       if (before && old) {
         params = get().scenario
         const sx = doc.width / old.width,
@@ -626,7 +640,7 @@ export async function load(source: string | File, opts: Settings = settings, rer
         const graph: Graph = {
           ...before.graph,
           nodes: before.graph.nodes.map((n) => ({ ...n, x: n.x * sx, y: n.y * sy })),
-          scale: before.graph.scale * (Math.max(old.width, old.height) / Math.max(doc.width, doc.height)),
+          scale: doc.results[method].graph.scale,
         }
         const gapLimit = Math.min(500, Math.max(1, Math.round((before.gapLimit ?? 45) * sx)))
         const saved = await (await api('edit', { graph, operations: [], gapLimit })).json()

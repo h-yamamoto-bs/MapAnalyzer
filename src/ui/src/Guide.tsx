@@ -131,6 +131,7 @@ export function Guide({ close }: { close: () => void }) {
       body.set('patterns', String(patterns))
       body.set('settings', JSON.stringify({ ...doc.settings, color_range: guideRange }))
       const r: Result = await (await api('guide', body)).json()
+      r.graph.scale = (fitted ?? results[method]).graph.scale
       const reset =
         get().method === 'guided'
           ? { past: [], future: [], hydro: undefined, review: undefined, hidden: [], selection: undefined }

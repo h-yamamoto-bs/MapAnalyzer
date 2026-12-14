@@ -75,7 +75,57 @@ function SettingsForm() {
   const [retain, setRetain] = useState(
     doc!.results.previous?.edited && !current().edited ? 'previous' : method,
   )
-  const patch = (v: Partial<Settings>) => set({ draft: { ...draft, ...v } })
+  const samePDF =
+    draft.page === doc!.settings.page &&
+    (file?.type === 'application/pdf' ||
+      file?.name.toLowerCase().endsWith('.pdf') ||
+      Object.keys(doc!.pdfStyles).length > 0)
+  const [linked, link] = useState(true)
+  // Derive every size from its unrounded starting value, even after toggling
+  // through several resolutions before applying the form.
+  const basis = useRef(draft)
+  const patch = (v: Partial<Settings>) => {
+    const updated = { ...draft, ...v }
+    if (['width', 'minimum', 'gap', 'tolerance', 'page', 'resolution'].some((k) => Object.hasOwn(v, k)))
+      basis.current = updated
+    if (v.roi === null) basis.current = { ...basis.current, roi: null }
+    set({ draft: updated })
+  }
+  function resize(resolution: number, adjust: boolean) {
+    if (!samePDF) return patch({ resolution, roi: null })
+    const source = basis.current
+    const ratio = resolution / source.resolution
+    const px = (value: number, lo: number, hi: number, step = 1) =>
+      Math.max(lo, Math.min(hi, Math.round((value * (adjust ? ratio : 1)) / step) * step))
+    let roi = source.roi
+    if (roi && ratio !== 1) {
+      const [x, y, w, h] = roi
+      // PDFium rounds the bitmap dimensions up. Stay inside the new bitmap.
+      const limit = (n: number) =>
+        Math.max(2, Math.floor(((n - 1) * resolution) / doc!.settings.resolution) + 1)
+      const width = limit(doc!.width),
+        height = limit(doc!.height)
+      const left = Math.min(width - 2, Math.round(x * ratio)),
+        top = Math.min(height - 2, Math.round(y * ratio))
+      roi = [
+        left,
+        top,
+        Math.max(2, Math.min(width - left, Math.round(w * ratio))),
+        Math.max(2, Math.min(height - top, Math.round(h * ratio))),
+      ]
+    }
+    set({
+      draft: {
+        ...draft,
+        resolution,
+        roi,
+        width: px(source.width, 1, 30),
+        minimum: px(source.minimum, 5, 2000),
+        gap: px(source.gap, 0, 100),
+        tolerance: px(source.tolerance, 0.5, 20, 0.5),
+      },
+    })
+  }
   const fields: [keyof Settings, string, number, number, number][] = [
     ['threshold', '暗さのしきい値', 1, 254, 1],
     ['width', '最小線幅（px）', 1, 30, 1],
@@ -102,12 +152,28 @@ function SettingsForm() {
       </label>
       <label>
         長辺の上限（px）
-        <select value={draft.resolution} onChange={(e) => patch({ resolution: +e.target.value, roi: null })}>
+        <select value={draft.resolution} onChange={(e) => resize(+e.target.value, linked)}>
           {[1200, 1800, 2400, 3200, 4000, 4800].map((n) => (
             <option key={n}>{n}</option>
           ))}
         </select>
       </label>
+      {samePDF && (
+        <label>
+          解像度に合わせて線幅・距離を換算
+          <input
+            type="checkbox"
+            checked={linked}
+            onChange={(e) => {
+              link(e.target.checked)
+              resize(draft.resolution, e.target.checked)
+            }}
+          />
+        </label>
+      )}
+      {samePDF && draft.resolution !== doc!.settings.resolution && (
+        <p>対象は最小線幅、最小連結範囲、隙間補完、単純化です。解析範囲と縮尺は常に換算します。</p>
+      )}
       {Object.keys(doc!.pdfStyles).length > 0 && draft.page === doc!.settings.page && (
         <details className="styles">
           <summary>PDF の線種を指定（{draft.pdf_styles.length || '自動'}）</summary>
@@ -209,7 +275,7 @@ function SettingsForm() {
       {draft.roi && (
         <label>
           範囲 {draft.roi.join(', ')}
-          <button type="button" onClick={() => patch({ roi: null })}>
+          <button type="button" aria-label="解析範囲を解除" onClick={() => patch({ roi: null })}>
             解除
           </button>
         </label>
